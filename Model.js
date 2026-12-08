@@ -129,3 +129,10 @@ function minutesSince(iso, now) {
   if (isNaN(t)) return Infinity
   return ((now || new Date()).getTime() - t) / 60000
 }
+
+// Delivered parcels, most recent first.
+function delivered(parcels) {
+  return parcels.filter(function(p) { return p.state === "delivered" }).sort(function(a, b) {
+    return (b.deliveredAt || "").localeCompare(a.deliveredAt || "")
+  })
+}

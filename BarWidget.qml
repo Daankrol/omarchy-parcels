@@ -21,6 +21,11 @@ BarWidget {
   readonly property var doc: Model.parse(preview ? JSON.stringify(preview) : statusFile.text)
   readonly property var parcels: doc.parcels
   readonly property var summary: Model.summary(parcels)
+  // On the way first, then the recently delivered as history.
+  readonly property var activeParcels: parcels.filter(function(p) { return p.state !== "delivered" })
+  readonly property var deliveredParcels: Model.delivered(parcels)
+  readonly property var orderedParcels: activeParcels.concat(deliveredParcels)
+  property bool showHistory: false
   readonly property bool busy: commandProc.running || doc.syncing
 
   property bool popupOpen: false
@@ -218,24 +223,54 @@ BarWidget {
 
         Label {
           width: parent.width
-          visible: root.parcels.length === 0
+          visible: root.activeParcels.length === 0
           color: Commons.Color.muted
           wrapMode: Text.WordWrap
           text: strings.t("empty")
         }
 
         Repeater {
-          model: root.parcels
+          model: root.orderedParcels
 
           delegate: Column {
             id: row
             required property var modelData
+            required property int index
             readonly property var parcel: modelData
             readonly property bool expanded: root.expandedCode === parcel.code
+            readonly property bool isHistory: index >= root.activeParcels.length
             width: column.width
             spacing: Style.space(4)
 
+            // "Recently delivered", above the first delivered parcel; folds the history.
             BorderSurface {
+              visible: row.index === root.activeParcels.length
+              width: parent.width
+              height: historyHeader.implicitHeight + Style.space(10)
+              radius: Style.spacing.labelGap
+              color: historyMouse.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+
+              MouseArea {
+                id: historyMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.showHistory = !root.showHistory
+              }
+              Label {
+                id: historyHeader
+                x: Style.space(6)
+                width: parent.width - Style.space(12)
+                anchors.verticalCenter: parent.verticalCenter
+                color: Commons.Color.muted
+                font.pixelSize: Style.font.bodySmall
+                text: (root.showHistory ? "\u{F0140}" : "\u{F0142}") + "  "
+                  + strings.t("history").arg(Commons.I18n.formatNumber(root.deliveredParcels.length))
+              }
+            }
+
+            BorderSurface {
+              visible: !row.isHistory || root.showHistory
               width: parent.width
               height: rowContent.implicitHeight + Style.space(12)
               radius: Style.spacing.labelGap
@@ -285,6 +320,8 @@ BarWidget {
                       var when = root.etaText(row.parcel)
                       var parts = [row.parcel.carrierName, root.stateText(row.parcel)]
                       if (when) parts.push(when)
+                      if (row.parcel.state === "delivered" && row.parcel.deliveredAt)
+                        parts.push(new Date(row.parcel.deliveredAt).toLocaleDateString(Qt.locale(Commons.I18n.formatLocale), "ddd d MMM"))
                       return parts.join(" · ")
                     }
                   }
@@ -301,7 +338,7 @@ BarWidget {
 
             // Expanded: the timeline and actions.
             Column {
-              visible: row.expanded
+              visible: row.expanded && (!row.isHistory || root.showHistory)
               x: Style.space(32)
               width: parent.width - Style.space(32)
               spacing: Style.space(3)

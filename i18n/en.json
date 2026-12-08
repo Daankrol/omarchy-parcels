@@ -27,5 +27,6 @@
     "one": "%1 parcel on the way",
     "other": "%1 parcels on the way"
   },
-  "state.linkOnly": "Check on carrier site"
+  "state.linkOnly": "Check on carrier site",
+  "history": "Recently delivered (%1)"
 }

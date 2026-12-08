@@ -111,7 +111,7 @@ o.bind("SUPER + CTRL + P", "Parcels", "omarchy-shell daankrol.parcels toggle")
 | Passwords and tokens | login keyring, service `omarchy-parcels` |
 | Background timer | `~/.config/systemd/user/omarchy-parcels.{service,timer}` |
 
-Delivered parcels drop off the list after three days (`--keep-delivered-days`).
+The last 10 delivered parcels stay visible under "Recently delivered" (`parcels config --history N`).
 
 ## Privacy
 

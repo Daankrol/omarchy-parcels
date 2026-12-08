@@ -66,4 +66,13 @@ test("normalizeCode accepts codes only", () => {
   assert.strictEqual(M.normalizeCode("abc"), "")
 })
 
+test("delivered lists the most recent first", () => {
+  const list = M.delivered([
+    { code: "A", state: "delivered", deliveredAt: "2026-12-01T10:00:00Z" },
+    { code: "B", state: "in_transit" },
+    { code: "C", state: "delivered", deliveredAt: "2026-12-05T10:00:00Z" },
+  ])
+  assert.deepStrictEqual(list.map(p => p.code), ["C", "A"])
+})
+
 console.log(`${passed} model tests passed`)

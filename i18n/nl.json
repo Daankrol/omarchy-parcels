@@ -27,5 +27,6 @@
     "one": "%1 pakket onderweg",
     "other": "%1 pakketten onderweg"
   },
-  "state.linkOnly": "Bekijk op website vervoerder"
+  "state.linkOnly": "Bekijk op website vervoerder",
+  "history": "Onlangs bezorgd (%1)"
 }

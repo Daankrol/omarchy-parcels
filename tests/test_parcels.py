@@ -57,7 +57,19 @@ class Extraction(unittest.TestCase):
             message = email.message_from_binary_file(handle, policy=email.policy.default)
         [entry] = parcels.extract_from_message(message)
         self.assertEqual((entry["carrier"], entry["code"], entry["postcode"]), ("postnl", "3SCOOL7654321", "1011AB"))
-        self.assertEqual(entry["label"], "Coolblue: Je bestelling is verzonden")
+        self.assertEqual(entry["label"], "Coolblue")
+
+    def test_fedex_number_is_not_taken_for_gls(self):
+        self.assertEqual(extract("fedex.eml"), {("fedex", "385756776838", "")})
+
+    def test_postnl_link_ids_are_not_codes(self):
+        self.assertFalse(parcels.fits_carrier("postnl", "FE5815707C62027A771C"))
+        self.assertTrue(parcels.fits_carrier("postnl", "3SQQVS974474437"))
+
+    def test_labels_name_the_shop(self):
+        self.assertEqual(parcels.shop_label("Coolblue", "Je bestelling komt naar je toe"), "Coolblue")
+        self.assertEqual(parcels.shop_label("PostNL", "Nieuw pakket van Koffievoordeel"), "Koffievoordeel")
+        self.assertEqual(parcels.shop_label("DHL eCommerce", "Je pakket is bezorgd (JVGL0624229103707301)"), "")
 
     def test_no_codes_in_newsletters_or_invoices(self):
         self.assertEqual(extract("newsletter.eml"), set())
@@ -125,6 +137,20 @@ class Carriers(unittest.TestCase):
         self.assertEqual(p["state"], "delivered")
         self.assertIsNone(p["etaFrom"])
 
+    def test_dhl_retries_without_postcode(self):
+        calls = []
+        def fake(url, headers=None):
+            calls.append(url)
+            if "%2B" in url:
+                return 404, b"No parcel found"
+            return 200, json.dumps([{"events": [{"category": "UNDERWAY", "status": "PARCEL_SORTED_AT_HUB",
+                                                 "timestamp": "2026-12-08T02:00:00Z"}]}]).encode()
+        parcels.http_get = fake
+        p = self.parcel("JVGL0612345678901234", "dhl")
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(p["state"], "in_transit")
+
     def test_dhl_404_is_not_found(self):
         stub(404, b"No parcel found for the given key(s)")
         p = self.parcel("JVGL0612345678901234", "dhl")
@@ -161,6 +187,38 @@ class Carriers(unittest.TestCase):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_history_keeps_the_latest_delivered(self):
+        status = {"parcels": [], "ignored": [], "errors": []}
+        for i in range(14):
+            status["parcels"].append({"code": f"3SABCD{1000000 + i}", "state": "delivered",
+                                      "deliveredAt": f"2026-11-{10 + i:02d}T10:00:00+00:00"})
+        status["parcels"].append({"code": "3SABCD9999999", "state": "in_transit"})
+        parcels.prune_history(status, {"history": 10})
+        codes = {p["code"] for p in status["parcels"]}
+        self.assertEqual(len(codes), 11)
+        self.assertIn("3SABCD9999999", codes)
+        self.assertIn("3SABCD1000013", codes)
+        self.assertNotIn("3SABCD1000000", codes)
+        self.assertIn("3SABCD1000000", status["ignored"])
+
+    def test_stale_parcels_drop_off(self):
+        status = {"parcels": [{"code": "385756776838", "state": "in_transit", "added": "2026-10-01T10:00:00+00:00",
+                               "events": []}], "ignored": [], "errors": []}
+        parcels.prune_history(status, {"history": 10, "staleDays": 14})
+        self.assertEqual(status["parcels"], [])
+
+    def test_mail_hints_move_link_only_parcels_forward(self):
+        parcel = parcels.make_parcel("1Z4R61766862042563", "ups", "Dell", "", "mail", {})
+        parcel["trackable"] = False
+        for subject, expected in (("Het is vroeg onderweg!", "in_transit"),
+                                  ("Je pakket komt vandaag nog.", "out_for_delivery"),
+                                  ("UPS-update: Het pakket is afgeleverd", "delivered"),
+                                  ("Het staat klaar voor levering!", "delivered")):
+            hint = parcels.mail_hint(subject) or "in_transit"
+            parcels.apply_hint(parcel, {"hint": hint, "label": subject, "sent": "2026-12-01T10:00:00+00:00"}, False)
+            self.assertEqual(parcel["state"], expected)
+
+
     def test_add_remove_ignores_rescan(self):
         config = parcels.load_config()
         status = parcels.load_status()

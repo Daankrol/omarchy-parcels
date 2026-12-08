@@ -74,7 +74,7 @@ STATES = (
     "unknown",
 )
 DONE_STATES = ("delivered",)
-CARRIERS = ("postnl", "dhl", "gls", "ups", "dpd", "dhl-express", "amazon", "other")
+CARRIERS = ("postnl", "dhl", "gls", "ups", "dpd", "dhl-express", "fedex", "amazon", "other")
 CARRIER_NAMES = {
     "postnl": "PostNL",
     "dhl": "DHL",
@@ -82,6 +82,7 @@ CARRIER_NAMES = {
     "gls": "GLS",
     "ups": "UPS",
     "dpd": "DPD",
+    "fedex": "FedEx",
     "amazon": "Amazon",
     "other": "Other",
 }
@@ -94,7 +95,8 @@ DEFAULT_CONFIG = {
     "country": "NL",
     "accounts": [],
     "scanDays": 21,
-    "keepDeliveredDays": 3,
+    "history": 10,
+    "staleDays": 14,
     "notify": True,
 }
 
@@ -338,6 +340,8 @@ def tracking_url(carrier: str, code: str, postcode: str, country: str) -> str:
         return f"https://www.ups.com/track?loc=nl_NL&tracknum={q(code)}"
     if carrier == "dpd":
         return f"https://www.dpdgroup.com/nl/mydpd/my-parcels/incoming?parcelNumber={q(code)}"
+    if carrier == "fedex":
+        return f"https://www.fedex.com/fedextrack/?trknbr={q(code)}"
     if carrier == "amazon":
         return "https://www.amazon.nl/gp/your-account/order-history"
     return f"https://parcelsapp.com/en/tracking/{q(code)}"
@@ -436,6 +440,8 @@ def track_postnl(code: str, postcode: str, country: str) -> dict:
         names = item["sender"].get("names")
         if isinstance(names, dict):
             sender = clean(names.get("companyName") or names.get("personName"), 80)
+    if state in DONE_STATES:
+        eta_from = eta_to = None
     return {
         "state": state,
         "statusText": clean(phase.get("message") or (events[-1]["text"] if events else "")),
@@ -473,6 +479,10 @@ DHL_TEXT = {
     "COLLECTED_AT_PARCELSHOP": "Opgehaald bij DHL ServicePoint",
     "COLLECTED_AT_PARCELSTATION": "Opgehaald uit DHL Locker",
     "ARRIVED_AT_DELIVERY_FACILITY": "Aangekomen in je regio",
+    "PARCEL_ARRIVED_AT_LOCAL_DEPOT": "Aangekomen bij het depot in je regio",
+    "PARCEL_ARRIVED_AT_DEPOT": "Aangekomen bij het depot",
+    "PARCEL_SORTED_AT_DEPOT": "Gesorteerd in het depot",
+    "PARCEL_HANDED_OVER_TO_DRIVER": "Meegegeven aan de bezorger",
 }
 
 
@@ -481,11 +491,15 @@ def humanize(code: str) -> str:
 
 
 def track_dhl(code: str, postcode: str, country: str) -> dict:
-    key = f"{code}+{postcode}" if postcode else code
-    url = "https://api-gw.dhlparcel.nl/track-trace?" + urllib.parse.urlencode(
-        {"key": key, "role": "receiver"}
-    )
-    status, body = http_get(url)
+    # With a postcode DHL adds details, but answers 404 when the parcel went to
+    # another address or a ServicePoint; the bare code always works.
+    for key in ([f"{code}+{postcode}"] if postcode else []) + [code]:
+        url = "https://api-gw.dhlparcel.nl/track-trace?" + urllib.parse.urlencode(
+            {"key": key, "role": "receiver"}
+        )
+        status, body = http_get(url)
+        if status != 404:
+            break
     if status == 404:
         raise NotFound("DHL kent deze code (nog) niet")
     if status != 200:
@@ -639,6 +653,10 @@ def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
         parcel["checked"] = iso(now())
         return False
     events = [e for e in result.pop("events") if e.get("text")]
+    # A window that has passed came from an older scan; it no longer says anything.
+    end = parse_time(result.get("etaTo") or result.get("etaFrom"))
+    if end and end < now() - dt.timedelta(hours=1):
+        result["etaFrom"] = result["etaTo"] = None
     parcel.update(result)
     parcel["events"] = events[-MAX_EVENTS:]
     parcel["error"] = ""
@@ -651,19 +669,38 @@ def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
 
 
 def refresh_all(status: dict, config: dict) -> None:
-    keep = dt.timedelta(days=float(config.get("keepDeliveredDays") or 3))
-    kept = []
     for parcel in status["parcels"]:
+        seen_before = bool(parcel.get("checked"))
         changed = refresh_parcel(parcel, config)
-        if changed and config.get("notify", True) and parcel["state"] in NOTIFY_STATES:
+        # A parcel's first lookup only tells us where it already was: no news.
+        if changed and seen_before and config.get("notify", True) and parcel["state"] in NOTIFY_STATES:
             title = f"{CARRIER_NAMES.get(parcel['carrier'], '')}: {parcel.get('label') or parcel['code']}"
             notify(title, NOTIFY_STATES[parcel["state"]])
-        delivered = parse_time(parcel.get("deliveredAt"))
-        if parcel.get("state") in DONE_STATES and delivered and now() - delivered > keep:
+    prune_history(status, config)
+
+
+def last_news(parcel: dict) -> dt.datetime:
+    times = [parse_time(e.get("time")) for e in parcel.get("events") or []]
+    times = [t for t in times if t] + [parse_time(parcel.get("added")) or now()]
+    return max(times)
+
+
+def prune_history(status: dict, config: dict) -> None:
+    """Keep the most recent delivered parcels as history; forget older ones,
+    and parcels that have had no news for weeks (a return label never sent,
+    a carrier we can't follow that never mailed again)."""
+    stale = dt.timedelta(days=float(config.get("staleDays") or 14))
+    for parcel in list(status["parcels"]):
+        if parcel.get("state") not in DONE_STATES and now() - last_news(parcel) > stale:
+            status["parcels"].remove(parcel)
             status["ignored"].append(parcel["code"])
-            continue
-        kept.append(parcel)
-    status["parcels"] = kept
+    size = max(0, int(config.get("history", 10)))
+    delivered = [p for p in status["parcels"] if p.get("state") in DONE_STATES]
+    delivered.sort(key=lambda p: p.get("deliveredAt") or p.get("added") or "", reverse=True)
+    for parcel in delivered[size:]:
+        status["ignored"].append(parcel["code"])
+    drop = {p["code"] for p in delivered[size:]}
+    status["parcels"] = [p for p in status["parcels"] if p["code"] not in drop]
 
 
 def make_parcel(code: str, carrier: str, label: str, postcode: str, source: str, config: dict) -> dict:
@@ -725,6 +762,7 @@ CARRIER_WORDS = {
     "gls": re.compile(r"\bgls\b", re.I),
     "ups": re.compile(r"\bups\b", re.I),
     "dpd": re.compile(r"\bdpd\b", re.I),
+    "fedex": re.compile(r"fed\s?ex|\btnt\b", re.I),
 }
 # Shapes that are a tracking code wherever they appear.
 STRONG_PATTERNS = [
@@ -744,6 +782,39 @@ LABELLED = re.compile(
 )
 FORWARD_PREFIX = re.compile(r"^(?:\s*(?:fwd?|fw|doorst|tr|wg|rv)\s*:\s*)+", re.I)
 FORWARDED_FROM = re.compile(r"^\s*(?:\*\s*)?(?:from|van|von|de)\s*:\s*\**\s*(.+?)\s*$", re.I | re.M)
+# What a shipping mail's subject says happened, for carriers we can't look up.
+MAIL_HINTS = [
+    ("delivered", re.compile(
+        r"(?:is|zijn|werd|has been|was|ist)\s+(?:\w+\s+)?(?:bezorgd|afgeleverd|geleverd|delivered|zugestellt)|"
+        r"^\W*(?:afgeleverd|bezorgd|delivered)\b|het is bezorgd|delivery notification|opgehaald", re.I)),
+    ("ready_for_pickup", re.compile(r"ligt klaar|ready for (?:pick-?up|collection)|kan worden opgehaald|abholbereit", re.I)),
+    ("out_for_delivery", re.compile(
+        r"vandaag|komt vandaag|today|out for delivery|staat klaar voor levering|onderweg naar je toe|voor de deur", re.I)),
+]
+STATE_ORDER = ["unknown", "registered", "in_transit", "exception", "out_for_delivery", "ready_for_pickup", "delivered"]
+
+
+CARRIER_SENDER = re.compile(r"post\s?nl|\bdhl\b|\bups\b|\bdpd\b|\bgls\b|fed\s?ex|\btnt\b|amazon logistics", re.I)
+SHOP_IN_SUBJECT = re.compile(r"(?:pakket(?:je)?|zending|bestelling|package|parcel|order)\s+(?:van|from|von)\s+([^()\[\]|:]+)", re.I)
+
+
+def shop_label(sender_name: str, subject: str) -> str:
+    """Who the parcel is from: the shop, or for a carrier's own mail the shop it names."""
+    if sender_name and not CARRIER_SENDER.search(sender_name):
+        return clean(sender_name, 80)
+    match = SHOP_IN_SUBJECT.search(subject)
+    if match:
+        return clean(match.group(1).strip(" .!"), 80)
+    return ""  # the carrier's own mail without a shop: the carrier may name the sender later
+
+
+def mail_hint(subject: str) -> str:
+    for state, pattern in MAIL_HINTS:
+        if pattern.search(subject):
+            return state
+    return ""
+
+
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.I)
 HREF_RE = re.compile(r"href\s*=\s*[\"']([^\"']+)[\"']", re.I)
 POSTCODE_IN_TEXT = re.compile(r"\b([1-9][0-9]{3})\s?([A-Z]{2})\b")
@@ -755,12 +826,34 @@ URL_CARRIERS = [
     ("gls", re.compile(r"(^|\.)(gls-info\.nl|gls-group\.(eu|com)|gls-pakete\.de|gls\.nl)$")),
     ("ups", re.compile(r"(^|\.)ups\.com$")),
     ("dpd", re.compile(r"(^|\.)(dpd\.(nl|de|com|be)|dpdgroup\.com)$")),
+    ("fedex", re.compile(r"(^|\.)(fedex\.com|tnt\.com)$")),
 ]
 CODE_PARAMS = (
     "b", "barcode", "tt", "trackingnumber", "tracking-id", "trackingid", "tracknum",
     "tracknums", "inquirynumber1", "parcelno", "parcelnumber", "parcelnr", "match",
     "awb", "id", "code", "trackingcode", "query", "pknr",
 )
+# What each carrier's own tracking numbers look like. Links carry other ids
+# too (PostNL's FE5815707C62027A771C, customer numbers), so every code found
+# in a mail must fit its carrier.
+CARRIER_SHAPES = {
+    "postnl": re.compile(r"^(3S[A-Z0-9]{9,20}|[A-Z]{2}\d{9}[A-Z]{2}|KG[A-Z0-9]{9,20})$"),
+    "dhl": re.compile(r"^((JVGL|JJD|JVG|JD|CS|3S)[A-Z0-9]{8,30}|\d{10})$"),
+    "dhl-express": re.compile(r"^(\d{10}|JJD[A-Z0-9]{8,30}|JVGL[A-Z0-9]{8,30}|[A-Z]{3}\d{7})$"),
+    "gls": re.compile(r"^(\d{11,14}|(?=[A-Z0-9]{8}$)(?=.*\d)(?=.*[A-Z])[A-Z0-9]{8})$"),
+    "ups": re.compile(r"^(1Z[A-Z0-9]{16}|[A-Z]\d{10})$"),
+    "dpd": re.compile(r"^(0\d{13}[A-Z]?|\d{14})$"),
+    "fedex": re.compile(r"^(\d{12}|\d{15}|\d{20,22})$"),
+    "amazon": re.compile(r"^TBA\d{9,15}$"),
+    "other": re.compile(r"^(?=.*\d)[A-Z0-9]{10,40}$"),
+}
+
+
+def fits_carrier(carrier: str, code: str) -> bool:
+    shape = CARRIER_SHAPES.get(carrier)
+    return bool(shape and shape.match(code))
+
+
 POSTCODE_PARAMS = ("p", "postcode", "postalcode", "zipcode", "zip", "pc", "postal")
 
 
@@ -880,6 +973,11 @@ def extract_from_message(message, home_postcode: str = "") -> list[dict]:
         code = norm_code(code)
         if not valid_code(code) or code.isdigit() and len(set(code)) == 1:
             return
+        if not fits_carrier(carrier, code):
+            shaped = guess_carrier(code)
+            if shaped == "other" or code.isdigit() or not fits_carrier(shaped, code):
+                return
+            carrier = shaped
         if POSTCODE_IN_TEXT.fullmatch(code):
             return
         entry = found.get(code)
@@ -910,15 +1008,23 @@ def extract_from_message(message, home_postcode: str = "") -> list[dict]:
         if not re.search(r"\d", code) or len(code) < 8:
             continue
         carrier = guess_carrier(code)
-        if carrier in ("other", "dhl-express", "gls", "dpd") and len(mentioned) == 1:
+        if carrier in ("other", "dhl-express", "gls", "dpd") or code.isdigit():
+            # Digits alone don't say which carrier: the mail must name exactly one.
+            if len(mentioned) != 1 or not fits_carrier(mentioned[0], code):
+                continue
             carrier = mentioned[0]
         remember(carrier, code, "", "label")
 
-    label = sender_name
-    if subject:
-        label = f"{sender_name}: {subject}" if sender_name and sender_name.lower() not in subject.lower() else subject
+    label = shop_label(sender_name, subject)
+    hint = mail_hint(subject) or "in_transit"
+    try:
+        sent = iso(email.utils.parsedate_to_datetime(message.get("Date")))
+    except (TypeError, ValueError, IndexError):
+        sent = None
     for entry in found.values():
         entry["label"] = clean(label, 80)
+        entry["hint"] = hint
+        entry["sent"] = sent
         if entry["carrier"] in ("postnl", "gls", "dhl") and not entry["postcode"]:
             entry["postcode"] = ""  # falls back to the configured home postcode
     return list(found.values())
@@ -1016,22 +1122,55 @@ def scan_account(account: dict, mail_state: dict, days: int, dry_run: bool) -> l
             uids = [int(u) for u in (data[0] or b"").split()] if typ == "OK" else []
             uids = [u for u in uids if u > int(seen.get("lastUid") or 0) or seen.get("uidvalidity") != uidvalidity]
             last_uid = int(seen.get("lastUid") or 0) if seen.get("uidvalidity") == uidvalidity else 0
-            for uid in sorted(uids):
-                typ, data = conn.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{MAX_MAIL_BYTES}>)")
-                raw = next((part[1] for part in data or [] if isinstance(part, tuple)), None)
-                last_uid = max(last_uid, uid)
-                if not raw:
-                    continue
-                message = email.message_from_bytes(raw, policy=email.policy.default)
-                for entry in extract_from_message(message):
-                    entry["account"] = account["email"]
-                    results.append(entry)
+            uids = sorted(uids)
+            for start in range(0, len(uids), 25):
+                chunk = uids[start:start + 25]
+                typ, data = conn.uid("FETCH", ",".join(map(str, chunk)), f"(UID BODY.PEEK[]<0.{MAX_MAIL_BYTES}>)")
+                fetched = {}
+                for part in data or []:
+                    if isinstance(part, tuple):
+                        match = re.search(rb"UID (\d+)", part[0])
+                        if match:
+                            fetched[int(match.group(1))] = part[1]
+                for uid in chunk:  # oldest first, so later mails update earlier ones
+                    last_uid = max(last_uid, uid)
+                    raw = fetched.get(uid)
+                    if not raw:
+                        continue
+                    message = email.message_from_bytes(raw, policy=email.policy.default)
+                    for entry in extract_from_message(message):
+                        entry["account"] = account["email"]
+                        results.append(entry)
             if not dry_run:
                 mail_state[key] = {"uidvalidity": uidvalidity, "lastUid": last_uid, "scanned": iso(now())}
     finally:
         with contextlib.suppress(Exception):
             conn.logout()
     return results
+
+
+def later_state(a: str, b: str) -> str:
+    rank = lambda s: STATE_ORDER.index(s) if s in STATE_ORDER else -1
+    return b if rank(b) >= rank(a) else a
+
+
+def apply_hint(parcel: dict, entry: dict, notify_change: bool) -> None:
+    """For carriers we can't look up, the mails are the only news."""
+    hint = entry.get("hint")
+    if parcel.get("trackable") or not hint:
+        return
+    before = parcel.get("state") or "unknown"
+    state = later_state(before, hint)
+    if state == before:
+        return
+    parcel["state"] = state
+    parcel["statusText"] = clean(entry.get("label"), 120)
+    parcel["events"] = (parcel.get("events") or []) + [
+        {"time": entry.get("sent"), "text": clean(entry.get("label"), 120), "location": ""}]
+    if state in DONE_STATES:
+        parcel["deliveredAt"] = entry.get("sent") or iso(now())
+    if notify_change and state in NOTIFY_STATES:
+        notify(f"{parcel['carrierName']}: {parcel.get('label') or parcel['code']}", NOTIFY_STATES[state])
 
 
 def scan_mail(status: dict, config: dict, days: int | None = None, dry_run: bool = False) -> list[dict]:
@@ -1049,16 +1188,26 @@ def scan_mail(status: dict, config: dict, days: int | None = None, dry_run: bool
             continue
         for entry in entries:
             if dry_run:
-                added.append(entry)
+                previous = next((e for e in added if e["code"] == entry["code"]), None)
+                if previous:
+                    previous["hint"] = later_state(previous.get("hint") or "", entry.get("hint") or "")
+                else:
+                    added.append(entry)
                 continue
             if entry["code"] in status["ignored"]:
                 continue
             parcel = add_parcel(status, config, entry["code"], entry["carrier"], entry["label"],
                                 entry["postcode"], f"mail:{entry['account']}")
+            recent = (now() - (parse_time(entry.get("sent")) or now())) < dt.timedelta(days=2)
             if parcel:
+                if entry.get("sent"):
+                    parcel["added"] = entry["sent"]  # when the shop mailed, not when we read it
                 added.append(parcel)
-                if config.get("notify", True):
+                if config.get("notify", True) and recent and entry.get("hint") != "delivered":
                     notify(f"Nieuw pakket: {parcel['carrierName']}", parcel["label"] or parcel["code"])
+            else:
+                parcel = next(p for p in status["parcels"] if p["code"] == entry["code"])
+            apply_hint(parcel, entry, notify_change=recent and config.get("notify", True))
     if not dry_run:
         write_json(MAIL_FILE, mail_state)
         status["errors"] = errors
@@ -1174,7 +1323,7 @@ def cmd_scan_mail(args):
             save_status(status)
     for entry in added:
         print(f"{'would add' if args.dry_run else 'added'}: {entry.get('carrier'):<11} "
-              f"{entry['code']:<24} {entry.get('postcode') or '-':<7} {entry.get('label')}")
+              f"{entry['code']:<24} {entry.get('hint') or entry.get('state') or '-':<17} {entry.get('label')}")
     if not added:
         print("No new tracking codes.")
 
@@ -1198,8 +1347,8 @@ def cmd_config(args):
     if args.country:
         config["country"] = args.country.upper()[:2]
         changed = True
-    if args.keep_delivered_days is not None:
-        config["keepDeliveredDays"] = max(0, args.keep_delivered_days)
+    if args.history is not None:
+        config["history"] = max(0, min(50, args.history))
         changed = True
     if args.notify is not None:
         config["notify"] = args.notify == "on"
@@ -1360,7 +1509,7 @@ def main(argv=None):
     p = sub.add_parser("config", help="show or change settings")
     p.add_argument("--postcode")
     p.add_argument("--country")
-    p.add_argument("--keep-delivered-days", type=int)
+    p.add_argument("--history", type=int, help="how many delivered parcels to keep showing (default 10)")
     p.add_argument("--notify", choices=("on", "off"))
     p.set_defaults(func=cmd_config)
 
