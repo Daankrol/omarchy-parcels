@@ -227,6 +227,19 @@ class Postcodes(unittest.TestCase):
         parcels.refresh_parcel(p, self.config)
         self.assertEqual(len(asked), 1)
 
+    def test_dhl_link_gets_the_postcode_dhl_confirms(self):
+        def fake(url, headers=None):
+            if "%2B9999ZZ" in url:
+                return 404, b"No parcel found"
+            return 200, json.dumps([{"events": [{"category": "UNDERWAY", "status": "PARCEL_SORTED_AT_HUB",
+                                                 "timestamp": "2026-12-08T02:00:00Z"}]}]).encode()
+        parcels.http_get = fake
+        p = parcels.make_parcel("JVGL0612345678901234", "dhl", "", "", "mail", self.config)
+        self.assertIn("/9999ZZ", p["url"])
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["postcode"], "1111AA")
+        self.assertTrue(p["url"].endswith("/JVGL0612345678901234/1111AA"))
+
     def test_mail_postcodes_become_candidates(self):
         message = email.message_from_string(
             "From: Shop <a@shop.nl>\nSubject: Je bestelling is verzonden\n\n"

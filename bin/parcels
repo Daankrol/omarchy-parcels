@@ -577,6 +577,7 @@ def track_dhl(code: str, postcode: str, country: str) -> dict:
                 eta_from = moment
             break
     return {
+        "postcodeUsed": postcode if "+" in key else "",
         "state": state,
         "statusText": events[-1]["text"] if events else "",
         "etaFrom": eta_from if state not in DONE_STATES else None,
@@ -860,6 +861,28 @@ NOTIFY_STATES = {
 }
 
 
+def confirm_dhl_postcode(parcel: dict, config: dict, country: str) -> None:
+    """DHL tracks without a postcode, but its page asks for one. It answers
+    "not found" for a wrong one, so try yours once and put the right one in
+    the link."""
+    for postcode in postcode_candidates(parcel, config):
+        if not postcode:
+            continue
+        url = "https://api-gw.dhlparcel.nl/track-trace?" + urllib.parse.urlencode(
+            {"key": f"{parcel['code']}+{postcode}", "role": "receiver"})
+        try:
+            status, _ = http_get(url)
+        except OSError:
+            return  # try again on the next refresh
+        if status == 200:
+            parcel["postcode"], parcel["postcodeConfirmed"] = postcode, True
+            parcel["url"] = tracking_url("dhl", parcel["code"], postcode, country)
+            return
+    parcel["postcodeConfirmed"] = True  # none of yours: link without a postcode
+    parcel["postcode"] = ""
+    parcel["url"] = tracking_url("dhl", parcel["code"], "", country)
+
+
 def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
     """Ask the carrier about one parcel. Returns True when its state changed."""
     carrier = parcel.get("carrier")
@@ -870,9 +893,11 @@ def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
         parcel["trackable"] = False
         return False
     parcel["trackable"] = True
-    if parcel.get("state") in DONE_STATES and not force:
-        return False
     country = parcel.get("country") or config.get("country") or "NL"
+    if parcel.get("state") in DONE_STATES and not force:
+        if carrier == "dhl" and not parcel.get("postcodeConfirmed"):
+            confirm_dhl_postcode(parcel, config, country)  # so the history's links are right too
+        return False
     before = parcel.get("state")
     try:
         result = None
@@ -900,6 +925,12 @@ def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
         parcel["error"] = clean(error) or error.__class__.__name__
         parcel["checked"] = iso(now())
         return False
+    used = result.pop("postcodeUsed", "")
+    if used:
+        parcel["postcode"], parcel["postcodeConfirmed"] = used, True
+        parcel["url"] = tracking_url(carrier, parcel["code"], used, country)
+    elif carrier == "dhl" and not parcel.get("postcodeConfirmed"):
+        confirm_dhl_postcode(parcel, config, country)
     events = [e for e in result.pop("events") if e.get("text")]
     # A window that has passed came from an older scan; it no longer says anything.
     end = parse_time(result.get("etaTo") or result.get("etaFrom"))
