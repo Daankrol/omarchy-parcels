@@ -85,6 +85,7 @@ parcels account add you@example.com --host imap.example.com --folder INBOX --fol
 parcels add <code> [label] [--carrier postnl|dhl|gls|ups|dpd|...] [--postcode 1234AB]
 parcels remove <code>              # also stops it being re-added from mail
 parcels rename <code> <label>
+parcels delivered <code>           # you saw it arrive (carriers we can't look up)
 parcels list [--json]
 parcels sync                       # scan mail, then refresh tracking
 parcels refresh                    # refresh tracking only

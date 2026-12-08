@@ -1258,6 +1258,25 @@ def cmd_remove(args):
         save_status(status)
 
 
+def cmd_delivered(args):
+    """For carriers we can't look up: you saw it arrive, so say so."""
+    code = norm_code(args.code)
+    config = load_config()
+    with locked():
+        status = load_status()
+        parcel = next((p for p in status["parcels"] if p["code"] == code), None)
+        if not parcel:
+            raise SystemExit(f"Not tracked: {code}")
+        parcel["state"] = "delivered"
+        parcel["deliveredAt"] = iso(now())
+        parcel["etaFrom"] = parcel["etaTo"] = None
+        parcel["statusText"] = "Als bezorgd gemarkeerd"
+        parcel["events"] = (parcel.get("events") or []) + [
+            {"time": parcel["deliveredAt"], "text": "Als bezorgd gemarkeerd", "location": ""}]
+        prune_history(status, config)
+        save_status(status)
+
+
 def cmd_rename(args):
     code = norm_code(args.code)
     with locked():
@@ -1479,6 +1498,10 @@ def main(argv=None):
     p = sub.add_parser("remove", help="stop tracking a parcel")
     p.add_argument("code")
     p.set_defaults(func=cmd_remove)
+
+    p = sub.add_parser("delivered", help="mark a parcel delivered (for carriers we can't look up)")
+    p.add_argument("code")
+    p.set_defaults(func=cmd_delivered)
 
     p = sub.add_parser("rename", help="change a parcel's label")
     p.add_argument("code")

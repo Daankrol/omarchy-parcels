@@ -28,5 +28,6 @@
     "other": "%1 pakketten onderweg"
   },
   "state.linkOnly": "Bekijk op website vervoerder",
-  "history": "Onlangs bezorgd (%1)"
+  "history": "Onlangs bezorgd (%1)",
+  "markDelivered": "Markeer als bezorgd"
 }

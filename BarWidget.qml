@@ -395,6 +395,14 @@ BarWidget {
                   onClicked: { root.openUrl(row.parcel.url); root.close() }
                 }
                 Button {
+                  iconText: "\u{F05E0}"
+                  text: strings.t("markDelivered")
+                  fontSize: Style.font.bodySmall
+                  bordered: true
+                  visible: !row.parcel.trackable && row.parcel.state !== "delivered"
+                  onClicked: { root.expandedCode = ""; root.run(["delivered", row.parcel.code]) }
+                }
+                Button {
                   iconText: "\u{F0A7A}"
                   text: strings.t("remove")
                   fontSize: Style.font.bodySmall
