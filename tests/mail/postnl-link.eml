@@ -1,0 +1,9 @@
+From: Coolblue <noreply@coolblue.nl>
+To: someone@example.com
+Subject: Je bestelling is onderweg
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Goed nieuws! Je pakket is verzonden met PostNL.</p>
+<a href="https://jouw.postnl.nl/track-and-trace/3SCOOL1234567-NL-1011AB">Volg je pakket</a>
+<p>Bestelnummer 123456789</p></body></html>

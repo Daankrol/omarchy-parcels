@@ -1,0 +1,31 @@
+{
+  "title": "Pakketten",
+  "syncing": "Mail en vervoerders worden gecontroleerd…",
+  "synced": "Bijgewerkt %1",
+  "refresh": "Nu mail en vervoerders controleren",
+  "empty": "Geen pakketten onderweg. Codes uit verzendmails verschijnen hier vanzelf, of voeg er hieronder een toe.",
+  "fromMail": "uit %1",
+  "open": "Openen bij %1",
+  "remove": "Verwijderen",
+  "add.placeholder": "Track & Trace-code toevoegen",
+  "add.button": "Pakket toevoegen",
+  "add.invalid": "Dat lijkt geen trackingcode",
+  "error.command": "Er ging iets mis; probeer parcels in een terminal",
+  "state.registered": "Aangemeld",
+  "state.in_transit": "Onderweg",
+  "state.out_for_delivery": "Wordt vandaag bezorgd",
+  "state.ready_for_pickup": "Ligt klaar",
+  "state.delivered": "Bezorgd",
+  "state.exception": "Actie nodig",
+  "state.unknown": "Onbekend",
+  "eta.today": "vandaag",
+  "eta.tomorrow": "morgen",
+  "eta.dayAt": "%1 om %2",
+  "eta.dayWindow": "%1 %2–%3",
+  "tooltip.none": "Geen pakketten onderweg",
+  "tooltip.active": {
+    "one": "%1 pakket onderweg",
+    "other": "%1 pakketten onderweg"
+  },
+  "state.linkOnly": "Bekijk op website vervoerder"
+}

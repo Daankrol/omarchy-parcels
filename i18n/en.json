@@ -1,0 +1,31 @@
+{
+  "title": "Parcels",
+  "syncing": "Checking mail and carriers…",
+  "synced": "Updated %1",
+  "refresh": "Check mail and carriers now",
+  "empty": "No parcels on the way. Codes from shipping emails show up here by themselves, or add one below.",
+  "fromMail": "from %1",
+  "open": "Open at %1",
+  "remove": "Remove",
+  "add.placeholder": "Add a Track & Trace code",
+  "add.button": "Add parcel",
+  "add.invalid": "That doesn't look like a tracking code",
+  "error.command": "Something went wrong; see parcels in a terminal",
+  "state.registered": "Announced",
+  "state.in_transit": "On its way",
+  "state.out_for_delivery": "Out for delivery",
+  "state.ready_for_pickup": "Ready for pickup",
+  "state.delivered": "Delivered",
+  "state.exception": "Needs attention",
+  "state.unknown": "Unknown",
+  "eta.today": "today",
+  "eta.tomorrow": "tomorrow",
+  "eta.dayAt": "%1 at %2",
+  "eta.dayWindow": "%1 %2–%3",
+  "tooltip.none": "No parcels on the way",
+  "tooltip.active": {
+    "one": "%1 parcel on the way",
+    "other": "%1 parcels on the way"
+  },
+  "state.linkOnly": "Check on carrier site"
+}

@@ -1,0 +1,136 @@
+# Parcels for Omarchy
+
+Your PostNL, DHL, GLS, UPS and DPD parcels in the Omarchy bar. Tracking codes
+are picked up from shipping emails by themselves, so a parcel shows up in the
+bar the moment the shop mails you its Track & Trace code.
+
+- **Bar**: a parcel icon with the number of parcels on the way. It turns into a
+  fast truck in your accent colour when one is out for delivery, and the
+  urgent colour when one needs attention.
+- **Popup** (left click): every parcel with carrier, status and delivery window
+  ("today 14:00–16:30"). Click a parcel for its timeline, a link to the
+  carrier's page, and remove. Add a code by hand at the bottom.
+- **Middle click** checks mail and carriers now; **right click** opens the
+  first parcel at its carrier.
+- **Notifications** when a parcel is found in your mail, is out for delivery,
+  ready for pickup, delivered, or has a problem.
+- Follows the Omarchy theme and language (English and Dutch included).
+
+| Carrier | Status in the bar | How |
+|---|---|---|
+| PostNL | yes | public Track & Trace, needs your postcode |
+| DHL (Parcel / eCommerce NL) | yes | public Track & Trace |
+| GLS Netherlands | yes | public Track & Trace, needs your postcode |
+| UPS, DPD, DHL Express, Amazon, others | link only | these block scripted lookups; the popup links to their site |
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/Daankrol/omarchy-parcels.git --enable
+ln -s ~/.config/omarchy/plugins/daankrol.parcels/bin/parcels ~/.local/bin/parcels
+parcels config --postcode 1234AB          # your delivery postcode
+parcels timer install                      # check mail and carriers every 20 minutes
+```
+
+The command-line tool needs only Python 3 and `secret-tool` (libsecret), both
+on a stock Omarchy install.
+
+## Mail accounts
+
+`parcels` reads new mail over IMAP (read-only: it never marks, moves or
+deletes anything) and looks for carrier tracking links and codes. Passwords
+and tokens are kept in your login keyring, never in a file.
+
+### iCloud
+
+Create an app-specific password at [account.apple.com](https://account.apple.com)
+→ Sign-In and Security → App-Specific Passwords, then:
+
+```bash
+parcels account add you@icloud.com     # paste the app-specific password when asked
+parcels scan-mail --dry-run            # see what it would add, change nothing
+```
+
+### Hotmail and Outlook.com
+
+Microsoft no longer lets IMAP clients sign in with a password or app password
+on personal accounts; it needs OAuth. Two ways:
+
+1. **Forward shipping mail** (simplest). In Outlook.com → Settings → Mail →
+   Rules, add a rule that forwards mail whose subject or body contains words
+   like *verzonden*, *onderweg*, *Track & Trace*, *shipped* to your iCloud
+   address. `parcels` then finds those codes in iCloud.
+2. **Sign in with OAuth.** Register your own app (free): in
+   [entra.microsoft.com](https://entra.microsoft.com) → App registrations →
+   New registration, choose *Personal Microsoft accounts only*, then under
+   Authentication turn on *Allow public client flows*. Copy the
+   *Application (client) ID* and run:
+
+   ```bash
+   parcels account add you@hotmail.com --microsoft-client-id <application-id>
+   ```
+
+   It prints a code to enter at microsoft.com/link; after that it refreshes
+   its token by itself.
+
+### Other providers
+
+```bash
+parcels account add you@example.com --host imap.example.com --folder INBOX --folder Shop
+```
+
+## Command line
+
+```
+parcels add <code> [label] [--carrier postnl|dhl|gls|ups|dpd|...] [--postcode 1234AB]
+parcels remove <code>              # also stops it being re-added from mail
+parcels rename <code> <label>
+parcels list [--json]
+parcels sync                       # scan mail, then refresh tracking
+parcels refresh                    # refresh tracking only
+parcels scan-mail [--dry-run] [--days 30]
+parcels extract mail.eml           # which codes a saved mail would add
+parcels config [--postcode] [--country] [--keep-delivered-days N] [--notify on|off]
+parcels account add|remove|list
+parcels timer install|remove [--minutes 20]
+```
+
+Bind a key to the popup in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + P", "Parcels", "omarchy-shell daankrol.parcels toggle")
+```
+
+## Files
+
+| What | Where |
+|---|---|
+| Settings and account list (no secrets) | `~/.config/omarchy-parcels/config.json` |
+| Parcels, read by the widget | `~/.local/state/omarchy-parcels/parcels.json` |
+| Where each mailbox was last read | `~/.local/state/omarchy-parcels/mail.json` |
+| Passwords and tokens | login keyring, service `omarchy-parcels` |
+| Background timer | `~/.config/systemd/user/omarchy-parcels.{service,timer}` |
+
+Delivered parcels drop off the list after three days (`--keep-delivered-days`).
+
+## Privacy
+
+Network traffic goes only to your IMAP server and to the carriers' own
+tracking endpoints (`jouw.postnl.nl`, `api-gw.dhlparcel.nl`, `apm.gls.nl`),
+with the tracking code and your postcode. Nothing else leaves your machine.
+The widget treats everything from carriers and mail as untrusted plain text.
+
+## Development
+
+```bash
+python3 -I tests/test_parcels.py      # extraction and carrier parsing, offline
+node tests/model.test.js              # the widget's data handling
+omarchy agent look plugin . --set "preview=$(jq -c . tests/preview.json)"
+```
+
+The carrier endpoints are unofficial and can change; if a carrier stops
+answering, `parcels refresh` shows its error next to the parcel.
+
+## License
+
+MIT

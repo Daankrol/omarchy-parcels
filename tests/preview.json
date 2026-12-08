@@ -1,0 +1,5 @@
+{"parcels":[
+ {"code":"3SCOOL1234567","carrier":"postnl","carrierName":"PostNL","label":"Coolblue: koptelefoon","state":"out_for_delivery","statusText":"Je pakket is onderweg naar je toe","etaFrom":"2026-12-08T13:00:00+00:00","etaTo":"2026-12-08T15:30:00+00:00","url":"https://jouw.postnl.nl/","trackable":true,"source":"mail:you@icloud.com","events":[{"time":"2026-12-08T07:10:00+00:00","text":"Bezorger is onderweg","location":""}]},
+ {"code":"JVGL0612345678901234","carrierName":"DHL","label":"Zalando","state":"in_transit","statusText":"Gesorteerd","trackable":true,"source":"manual","events":[]},
+ {"code":"1Z999AA10123456784","carrierName":"UPS","label":"Amazon.nl: USB-C kabel","state":"unknown","trackable":false,"url":"https://www.ups.com/","source":"manual","events":[]}
+],"errors":[],"synced":"2026-12-08T10:00:00+00:00"}

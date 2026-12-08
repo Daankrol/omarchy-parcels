@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "daankrol.parcels",
+  "name": "Parcels",
+  "version": "0.1.0",
+  "author": "daankrol",
+  "license": "MIT",
+  "description": "PostNL, DHL, GLS, UPS and DPD parcels in the Omarchy bar, added automatically from tracking codes in your mail.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Parcels",
+    "description": "Parcels on their way, with delivery windows and timelines. Tracking codes are picked up from new mail.",
+    "category": "Tools",
+    "aliases": ["pakketten", "packages", "tracking", "postnl", "dhl"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
