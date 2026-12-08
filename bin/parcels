@@ -496,7 +496,12 @@ DHL_TEXT = {
     "COLLECTED_AT_PARCELSHOP": "Opgehaald bij DHL ServicePoint",
     "COLLECTED_AT_PARCELSTATION": "Opgehaald uit DHL Locker",
     "ARRIVED_AT_DELIVERY_FACILITY": "Aangekomen in je regio",
-    "PARCEL_ARRIVED_AT_LOCAL_DEPOT": "Aangekomen bij het depot in je regio",
+    "PARCEL_ARRIVED_AT_LOCAL_DEPOT": "Ligt in het depot in je regio",
+    "INTERVENTION_RECEIVER_REQUESTS_DELIVERY_AT_ANOTHER_TIME/DATE": "Andere bezorgdag gekozen",
+    "INTERVENTION_DELIVERY_SCHEDULED_AT_ANOTHER_TIME/DATE": "Wacht in het depot tot de gekozen bezorgdag",
+    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER": "Bezorgdag gewijzigd door het depot",
+    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER_REASON_CLOSED": "Adres was gesloten, nieuwe bezorgdag",
+    "PARCEL_RETURNED_FROM_ROUTE": "Terug naar het depot",
     "PARCEL_ARRIVED_AT_DEPOT": "Aangekomen bij het depot",
     "PARCEL_SORTED_AT_DEPOT": "Gesorteerd in het depot",
     "PARCEL_HANDED_OVER_TO_DRIVER": "Meegegeven aan de bezorger",
@@ -508,9 +513,9 @@ def humanize(code: str) -> str:
 
 
 def track_dhl(code: str, postcode: str, country: str) -> dict:
-    # With a postcode DHL adds details, but answers 404 when the parcel went to
-    # another address or a ServicePoint; the bare code always works.
-    for key in ([f"{code}+{postcode}"] if postcode else []) + [code]:
+    # The bare code gives the whole history; with the delivery postcode DHL
+    # shows only the announcement. The postcode is a fallback for a 404.
+    for key in [code] + ([f"{code}+{postcode}"] if postcode else []):
         url = "https://api-gw.dhlparcel.nl/track-trace?" + urllib.parse.urlencode(
             {"key": key, "role": "receiver"}
         )
@@ -554,11 +559,15 @@ def track_dhl(code: str, postcode: str, country: str) -> dict:
     else:
         state = "unknown"
 
+    # The newest window that hasn't passed: when you picked another day, later
+    # scans can name an older window that no longer applies.
     eta_from = eta_to = None
     for event in reversed(raw_events):
         frame = event.get("plannedDeliveryTimeframe")
         if isinstance(frame, str) and "/" in frame:
             start, end = frame.split("/", 1)
+            if (parse_time(end) or parse_time(start) or now()) < now():
+                continue
             eta_from, eta_to = iso(parse_time(start)), iso(parse_time(end))
             break
     for event in reversed(raw_events):

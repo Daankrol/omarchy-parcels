@@ -137,11 +137,11 @@ class Carriers(unittest.TestCase):
         self.assertEqual(p["state"], "delivered")
         self.assertIsNone(p["etaFrom"])
 
-    def test_dhl_retries_without_postcode(self):
+    def test_dhl_asks_bare_code_first_and_postcode_only_on_404(self):
         calls = []
         def fake(url, headers=None):
             calls.append(url)
-            if "%2B" in url:
+            if "%2B" not in url:
                 return 404, b"No parcel found"
             return 200, json.dumps([{"events": [{"category": "UNDERWAY", "status": "PARCEL_SORTED_AT_HUB",
                                                  "timestamp": "2026-12-08T02:00:00Z"}]}]).encode()
@@ -149,7 +149,24 @@ class Carriers(unittest.TestCase):
         p = self.parcel("JVGL0612345678901234", "dhl")
         parcels.refresh_parcel(p, self.config)
         self.assertEqual(len(calls), 2)
+        self.assertNotIn("%2B", calls[0])
         self.assertEqual(p["state"], "in_transit")
+
+    def test_dhl_keeps_the_chosen_day_over_a_passed_window(self):
+        tomorrow = (parcels.now() + parcels.dt.timedelta(days=1)).strftime("%Y-%m-%d")
+        stub(200, [{"events": [
+            {"category": "INTERVENTION", "status": "INTERVENTION_RECEIVER_REQUESTS_DELIVERY_AT_ANOTHER_TIME/DATE",
+             "timestamp": "2026-12-02T06:40:00Z",
+             "plannedDeliveryTimeframe": f"{tomorrow}T09:00:00+01:00/{tomorrow}T13:00:00+01:00"},
+            {"category": "EXCEPTION", "status": "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER_REASON_CLOSED",
+             "timestamp": "2026-12-02T21:13:00Z",
+             "plannedDeliveryTimeframe": "2026-12-04T09:00:00+01:00/2026-12-04T13:00:00+01:00"},
+            {"category": "INTERVENTION", "status": "INTERVENTION_DELIVERY_SCHEDULED_AT_ANOTHER_TIME/DATE",
+             "timestamp": "2026-12-08T02:03:00Z"}]}])
+        p = self.parcel("JVGL0612345678901234", "dhl")
+        parcels.refresh_parcel(p, self.config)
+        self.assertTrue(p["etaFrom"].startswith(tomorrow))
+        self.assertEqual(p["statusText"], "Wacht in het depot tot de gekozen bezorgdag")
 
     def test_dhl_404_is_not_found(self):
         stub(404, b"No parcel found for the given key(s)")
