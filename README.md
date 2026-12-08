@@ -30,6 +30,7 @@ bar the moment the shop mails you its Track & Trace code.
 omarchy plugin add https://github.com/Daankrol/omarchy-parcels.git --enable
 ln -s ~/.config/omarchy/plugins/daankrol.parcels/bin/parcels ~/.local/bin/parcels
 parcels config --postcode 1234AB          # your delivery postcode
+parcels config --add-postcode 5678CD      # optional: work, family, ... (tried after home)
 parcels timer install                      # check mail and carriers every 20 minutes
 ```
 
@@ -110,6 +111,7 @@ Keys live in your login keyring (`parcels api list`, `parcels api remove ups`).
 ```
 parcels add <code> [label] [--carrier postnl|dhl|gls|ups|dpd|...] [--postcode 1234AB]
 parcels remove <code>              # also stops it being re-added from mail
+parcels postcode <code> <1234AB>   # where one parcel is going, if guessing failed
 parcels rename <code> <label>
 parcels delivered <code>           # you saw it arrive (carriers we can't look up)
 parcels list [--json]
@@ -127,6 +129,14 @@ Bind a key to the popup in `~/.config/hypr/bindings.lua`:
 ```lua
 o.bind("SUPER + CTRL + P", "Parcels", "omarchy-shell daankrol.parcels toggle")
 ```
+
+## Parcels to other addresses
+
+PostNL and GLS show a parcel only with the postcode it is going to. For each
+parcel `parcels` tries, in order: the postcode in the mail's tracking link,
+your home postcode, your extra postcodes (`--add-postcode`), and the postcodes
+the shipping mail mentions (a delivery address, say). The first that works is
+remembered for that parcel. If none does, `parcels postcode <code> <1234AB>`.
 
 ## Files
 

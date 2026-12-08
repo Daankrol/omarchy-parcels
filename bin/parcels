@@ -812,6 +812,26 @@ def track_ups(code: str, postcode: str, country: str) -> dict:
 
 
 TRACKERS = {"postnl": track_postnl, "dhl": track_dhl, "gls": track_gls}
+# Carriers that show a parcel only with the postcode it is going to.
+POSTCODE_CARRIERS = ("postnl", "gls")
+MAX_POSTCODE_TRIES = 6
+
+
+def postcode_candidates(parcel: dict, config: dict) -> list[str]:
+    """Postcodes to try, most likely first: the one that worked before, the
+    one in the mail's tracking link, home, your other addresses, and the
+    postcodes the shipping mail mentions."""
+    if parcel.get("postcodeConfirmed") and parcel.get("postcode"):
+        return [parcel["postcode"]]
+    found = [parcel.get("postcode"), config.get("postcode")]
+    found += config.get("extraPostcodes") or []
+    found += parcel.get("postcodeCandidates") or []
+    result = []
+    for postcode in found:
+        postcode = norm_postcode(postcode)
+        if postcode and valid_postcode(postcode) and postcode not in result:
+            result.append(postcode)
+    return result[:MAX_POSTCODE_TRIES] or [""]
 API_TRACKERS = {"fedex": track_fedex, "ups": track_ups}
 
 
@@ -843,11 +863,25 @@ def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
     parcel["trackable"] = True
     if parcel.get("state") in DONE_STATES and not force:
         return False
-    postcode = parcel.get("postcode") or config.get("postcode") or ""
     country = parcel.get("country") or config.get("country") or "NL"
     before = parcel.get("state")
     try:
-        result = tracker(parcel["code"], postcode, country)
+        result = None
+        tried = postcode_candidates(parcel, config) if carrier in POSTCODE_CARRIERS else [
+            parcel.get("postcode") or config.get("postcode") or ""]
+        for index, postcode in enumerate(tried):
+            try:
+                result = tracker(parcel["code"], postcode, country)
+            except NotFound:
+                if index == len(tried) - 1:
+                    raise
+                continue
+            if carrier in POSTCODE_CARRIERS and postcode:
+                # This is where it's going: keep it, and stop guessing.
+                parcel["postcode"] = postcode
+                parcel["postcodeConfirmed"] = True
+                parcel["url"] = tracking_url(carrier, parcel["code"], postcode, country)
+            break
     except NotFound as error:
         parcel["error"] = clean(error)
         parcel["state"] = parcel.get("state") or "registered"
@@ -933,7 +967,7 @@ def make_parcel(code: str, carrier: str, label: str, postcode: str, source: str,
 
 
 def add_parcel(status: dict, config: dict, code: str, carrier: str | None, label: str,
-               postcode: str, source: str) -> dict | None:
+               postcode: str, source: str, candidates: list | None = None) -> dict | None:
     code = norm_code(code)
     if not valid_code(code):
         raise SystemExit(f"Not a tracking code: {code!r}")
@@ -948,6 +982,9 @@ def add_parcel(status: dict, config: dict, code: str, carrier: str | None, label
     if code in status["ignored"]:
         status["ignored"].remove(code)
     parcel = make_parcel(code, carrier, label, postcode, source, config)
+    parcel["postcodeCandidates"] = [norm_postcode(c) for c in (candidates or []) if valid_postcode(norm_postcode(c))][:4]
+    if postcode:
+        parcel["postcodeConfirmed"] = source == "manual"
     status["parcels"].append(parcel)
     return parcel
 
@@ -1222,6 +1259,11 @@ def extract_from_message(message, home_postcode: str = "") -> list[dict]:
 
     label = shop_label(sender_name, subject)
     hint = mail_hint(subject) or "in_transit"
+    mentioned_postcodes = []
+    for match in POSTCODE_IN_TEXT.finditer(text):
+        postcode = match.group(1) + match.group(2).upper()
+        if NL_POSTCODE_RE.match(postcode) and postcode not in mentioned_postcodes:
+            mentioned_postcodes.append(postcode)
     try:
         sent = iso(email.utils.parsedate_to_datetime(message.get("Date")))
     except (TypeError, ValueError, IndexError):
@@ -1230,6 +1272,7 @@ def extract_from_message(message, home_postcode: str = "") -> list[dict]:
         entry["label"] = clean(label, 80)
         entry["hint"] = hint
         entry["sent"] = sent
+        entry["postcodes"] = mentioned_postcodes[:4]
         if entry["carrier"] in ("postnl", "gls", "dhl") and not entry["postcode"]:
             entry["postcode"] = ""  # falls back to the configured home postcode
     return list(found.values())
@@ -1402,7 +1445,7 @@ def scan_mail(status: dict, config: dict, days: int | None = None, dry_run: bool
             if entry["code"] in status["ignored"]:
                 continue
             parcel = add_parcel(status, config, entry["code"], entry["carrier"], entry["label"],
-                                entry["postcode"], f"mail:{entry['account']}")
+                                entry["postcode"], f"mail:{entry['account']}", entry.get("postcodes"))
             recent = (now() - (parse_time(entry.get("sent")) or now())) < dt.timedelta(days=2)
             if parcel:
                 if entry.get("sent"):
@@ -1480,6 +1523,24 @@ def cmd_delivered(args):
             {"time": parcel["deliveredAt"], "text": "Als bezorgd gemarkeerd", "location": ""}]
         prune_history(status, config)
         save_status(status)
+
+
+def cmd_postcode(args):
+    """The postcode one parcel is going to, when guessing didn't find it."""
+    code, postcode = norm_code(args.code), norm_postcode(args.postcode)
+    if not valid_postcode(postcode):
+        raise SystemExit(f"Not a postcode: {args.postcode!r}")
+    config = load_config()
+    with locked():
+        status = load_status()
+        parcel = next((p for p in status["parcels"] if p["code"] == code), None)
+        if not parcel:
+            raise SystemExit(f"Not tracked: {code}")
+        parcel["postcode"], parcel["postcodeConfirmed"] = postcode, True
+        parcel["url"] = tracking_url(parcel["carrier"], code, postcode, parcel.get("country") or "NL")
+        refresh_parcel(parcel, config, force=True)
+        save_status(status)
+    print(fmt_parcel(parcel))
 
 
 def cmd_rename(args):
@@ -1567,6 +1628,15 @@ def cmd_config(args):
         if postcode and not valid_postcode(postcode):
             raise SystemExit(f"Not a postcode: {args.postcode!r}")
         config["postcode"] = postcode
+        changed = True
+    for postcode in args.add_postcode or []:
+        postcode = norm_postcode(postcode)
+        if not valid_postcode(postcode):
+            raise SystemExit(f"Not a postcode: {postcode!r}")
+        config["extraPostcodes"] = [p for p in config.get("extraPostcodes") or [] if p != postcode] + [postcode]
+        changed = True
+    for postcode in args.remove_postcode or []:
+        config["extraPostcodes"] = [p for p in config.get("extraPostcodes") or [] if p != norm_postcode(postcode)]
         changed = True
     if args.country:
         config["country"] = args.country.upper()[:2]
@@ -1744,6 +1814,11 @@ def main(argv=None):
     p.add_argument("code")
     p.set_defaults(func=cmd_delivered)
 
+    p = sub.add_parser("postcode", help="set the postcode one parcel is going to")
+    p.add_argument("code")
+    p.add_argument("postcode")
+    p.set_defaults(func=cmd_postcode)
+
     p = sub.add_parser("rename", help="change a parcel's label")
     p.add_argument("code")
     p.add_argument("label")
@@ -1772,6 +1847,9 @@ def main(argv=None):
 
     p = sub.add_parser("config", help="show or change settings")
     p.add_argument("--postcode")
+    p.add_argument("--add-postcode", action="append", metavar="1234AB",
+                   help="another address parcels go to (work, family); tried after home")
+    p.add_argument("--remove-postcode", action="append", metavar="1234AB")
     p.add_argument("--country")
     p.add_argument("--history", type=int, help="how many delivered parcels to keep showing (default 10)")
     p.add_argument("--notify", choices=("on", "off"))

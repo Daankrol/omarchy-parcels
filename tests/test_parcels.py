@@ -186,6 +186,39 @@ class Carriers(unittest.TestCase):
         self.assertEqual(p["statusText"], "Gesorteerd")
 
 
+class Postcodes(unittest.TestCase):
+    config = {"postcode": "9999ZZ", "country": "NL", "extraPostcodes": ["1111AA"]}
+
+    def test_tries_postcodes_until_one_matches_and_remembers_it(self):
+        asked = []
+        def fake(url, headers=None):
+            asked.append(url)
+            if "-NL-2222BB" in url:
+                return 200, json.dumps({"colli": {"3SABCD1234567": {"statusPhase": {"index": 2, "message": "Gesorteerd"},
+                                                                     "observations": []}}}).encode()
+            return 200, b'{"colli": {}}'
+        parcels.http_get = fake
+        p = parcels.make_parcel("3SABCD1234567", "postnl", "", "", "mail", self.config)
+        p["postcodeCandidates"] = ["2222BB"]
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["state"], "in_transit")
+        self.assertEqual(p["postcode"], "2222BB")
+        self.assertTrue(p["postcodeConfirmed"])
+        self.assertIn("-NL-2222BB", p["url"])
+        self.assertEqual(len(asked), 3)  # home, the extra address, then the one in the mail
+        asked.clear()
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(len(asked), 1)
+
+    def test_mail_postcodes_become_candidates(self):
+        message = email.message_from_string(
+            "From: Shop <a@shop.nl>\nSubject: Je bestelling is verzonden\n\n"
+            "Track & Trace: 3SABCD1234567\nBezorgadres: Kerkstraat 1, 2222 BB Utrecht\n",
+            policy=email.policy.default)
+        [entry] = parcels.extract_from_message(message)
+        self.assertEqual(entry["postcodes"], ["2222BB"])
+
+
 class OfficialApis(unittest.TestCase):
     config = {"postcode": "1011AB", "country": "NL"}
 
