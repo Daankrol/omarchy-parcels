@@ -4,6 +4,8 @@ Your PostNL, DHL, GLS, UPS and DPD parcels in the Omarchy bar. Tracking codes
 are picked up from shipping emails by themselves, so a parcel shows up in the
 bar the moment the shop mails you its Track & Trace code.
 
+![The Parcels popup](preview.png)
+
 - **Bar**: a parcel icon with the number of parcels on the way. It turns into a
   fast truck in your accent colour when one is out for delivery, and the
   urgent colour when one needs attention.
@@ -169,10 +171,28 @@ The last 10 delivered parcels stay visible under "Recently delivered" (`parcels 
 
 ## Privacy
 
-Network traffic goes only to your IMAP server and to the carriers' own
-tracking endpoints (`jouw.postnl.nl`, `api-gw.dhlparcel.nl`, `apm.gls.nl`),
-with the tracking code and your postcode. Nothing else leaves your machine.
+Network traffic goes only to your IMAP server (plus Microsoft's sign-in
+endpoint for a Hotmail/Outlook.com account) and to the tracking services:
+the carriers' own endpoints (`jouw.postnl.nl`, `api-gw.dhlparcel.nl`,
+`apm.gls.nl`) with the tracking code and your postcode, and, only once you
+add a key for them, the FedEx and UPS APIs and 17TRACK with the tracking
+code. Nothing else leaves your machine; links to carrier pages open in your
+browser only when you click them.
 The widget treats everything from carriers and mail as untrusted plain text.
+
+## Remove
+
+```bash
+parcels timer remove                        # stop the background timer
+parcels account list                        # then, for each account:
+parcels account remove <email>              # forgets it and its keyring entry
+omarchy plugin remove daankrol.parcels
+rm -f ~/.local/bin/parcels
+rm -rf ~/.config/omarchy-parcels ~/.local/state/omarchy-parcels
+```
+
+FedEx/UPS/17TRACK keys you added go with `parcels api remove <name>` before
+removing the plugin.
 
 ## Development
 
