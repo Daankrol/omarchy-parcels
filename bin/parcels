@@ -869,6 +869,9 @@ def track_17track(code: str, postcode: str, country: str, carrier: str = "other"
     data = t17_call("gettrackinfo", [entry])
     accepted = data.get("accepted") or []
     if not accepted:
+        refusal = ((data.get("rejected") or [{}])[0].get("error") or {})
+        if refusal.get("code") != -18019902:  # anything but "not registered yet"
+            raise TrackingError(f"17TRACK: {clean(refusal.get('message') or 'geen antwoord', 160)}")
         # Not registered yet: that costs one unit of quota, so only for a recent parcel.
         if (parse_time(added) or now()) < now() - T17_MAX_AGE:
             raise TrackingError("Te oud om nog bij 17TRACK aan te melden")

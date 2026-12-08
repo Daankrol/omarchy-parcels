@@ -341,7 +341,7 @@ class Track17(unittest.TestCase):
         return calls
 
     def test_new_parcel_is_registered_once(self):
-        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838"}]},
+        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838", "error": {"code": -18019902}}]},
                             "register": {"accepted": [{"number": "385756776838"}], "rejected": []}})
         p = parcels.make_parcel("385756776838", "fedex", "", "", "mail", self.config)
         self.assertTrue(p["trackable"])
@@ -351,7 +351,7 @@ class Track17(unittest.TestCase):
         self.assertEqual(p["state"], "registered")
 
     def test_old_parcel_is_not_registered(self):
-        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838"}]}})
+        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838", "error": {"code": -18019902}}]}})
         p = parcels.make_parcel("385756776838", "fedex", "", "", "mail", self.config)
         p["added"] = "2026-01-01T10:00:00+00:00"
         parcels.refresh_parcel(p, self.config)
