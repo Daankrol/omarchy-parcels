@@ -52,6 +52,13 @@ class Extraction(unittest.TestCase):
     def test_labelled_gls_number_takes_carrier_from_wording(self):
         self.assertEqual(extract("gls-label.eml"), {("gls", "00851159125416", "")})
 
+    def test_forwarded_mail_is_labelled_by_the_shop(self):
+        with open(ROOT / "tests" / "mail" / "forwarded.eml", "rb") as handle:
+            message = email.message_from_binary_file(handle, policy=email.policy.default)
+        [entry] = parcels.extract_from_message(message)
+        self.assertEqual((entry["carrier"], entry["code"], entry["postcode"]), ("postnl", "3SCOOL7654321", "1011AB"))
+        self.assertEqual(entry["label"], "Coolblue: Je bestelling is verzonden")
+
     def test_no_codes_in_newsletters_or_invoices(self):
         self.assertEqual(extract("newsletter.eml"), set())
         self.assertEqual(extract("invoice.eml"), set())

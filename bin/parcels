@@ -742,6 +742,8 @@ LABELLED = re.compile(
     r"\s*(?:is)?\s*[:#]?\s*([A-Z0-9]{8,40})\b",
     re.I,
 )
+FORWARD_PREFIX = re.compile(r"^(?:\s*(?:fwd?|fw|doorst|tr|wg|rv)\s*:\s*)+", re.I)
+FORWARDED_FROM = re.compile(r"^\s*(?:\*\s*)?(?:from|van|von|de)\s*:\s*\**\s*(.+?)\s*$", re.I | re.M)
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.I)
 HREF_RE = re.compile(r"href\s*=\s*[\"']([^\"']+)[\"']", re.I)
 POSTCODE_IN_TEXT = re.compile(r"\b([1-9][0-9]{3})\s?([A-Z]{2})\b")
@@ -860,6 +862,14 @@ def extract_from_message(message, home_postcode: str = "") -> list[dict]:
     sender = email.utils.parseaddr(message.get("From", ""))
     sender_name = clean(sender[0] or sender[1].split("@")[-1], 60)
     text, raw_html = message_text(message)
+    # A forwarded mail (Outlook rule to iCloud, say): label it by the shop, not by you.
+    forwarded = FORWARD_PREFIX.match(subject)
+    if forwarded:
+        subject = subject[forwarded.end():].strip()
+        original = FORWARDED_FROM.search(text)
+        if original:
+            name, address = email.utils.parseaddr(original.group(1))
+            sender_name = clean(name or address.split("@")[-1], 60)
     haystack = f"{subject}\n{text}"
     if not SHIPPING_WORDS.search(haystack):
         return []
