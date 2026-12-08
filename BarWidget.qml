@@ -174,10 +174,20 @@ BarWidget {
     contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(620))
 
     Flickable {
+      id: listFlick
       anchors.fill: parent
       contentHeight: column.implicitHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
+      flickableDirection: Flickable.VerticalFlick
+      interactive: contentHeight > height
+
+      // Qt's own wheel handling moves a few pixels per notch; the shell's
+      // panels scroll by rows, at the user's touchpad speed.
+      WheelScroll {
+        flickable: listFlick
+        stepHeight: Style.space(56)
+      }
 
       Column {
         id: column
