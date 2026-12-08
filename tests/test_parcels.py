@@ -186,6 +186,77 @@ class Carriers(unittest.TestCase):
         self.assertEqual(p["statusText"], "Gesorteerd")
 
 
+class OfficialApis(unittest.TestCase):
+    config = {"postcode": "1011AB", "country": "NL"}
+
+    def setUp(self):
+        self.saved = (parcels.api_credentials, parcels.api_token, parcels.http_post_json, parcels.http_get)
+        parcels.api_credentials = lambda carrier: ("id", "secret")
+        parcels.api_token = lambda carrier: "token"
+
+    def tearDown(self):
+        (parcels.api_credentials, parcels.api_token, parcels.http_post_json, parcels.http_get) = self.saved
+
+    def test_without_keys_fedex_stays_link_only(self):
+        parcels.api_credentials = lambda carrier: None
+        self.assertIsNone(parcels.tracker_for("fedex"))
+        self.assertIsNotNone(parcels.tracker_for("postnl"))
+
+    def test_fedex_delivered_at_neighbour(self):
+        reply = {"output": {"completeTrackResults": [{"trackResults": [{
+            "latestStatusDetail": {"code": "DL", "derivedCode": "DL", "description": "Bezorgd"},
+            "deliveryDetails": {"locationDescription": "Buren"},
+            "dateAndTimes": [{"type": "ACTUAL_DELIVERY", "dateTime": "2026-12-03T11:42:00+01:00"}],
+            "scanEvents": [
+                {"date": "2026-12-03T11:42:00+01:00", "eventDescription": "Bezorgd", "scanLocation": {"city": "GRONINGEN"}},
+                {"date": "2026-12-02T08:00:00+01:00", "eventDescription": "Onderweg", "scanLocation": {"city": "EINDHOVEN"}}],
+            "shipperInformation": {"contact": {"companyName": "Some Shop"}}}]}]}}
+        parcels.http_post_json = lambda url, payload, headers=None: (200, json.dumps(reply).encode())
+        p = parcels.make_parcel("385756776838", "fedex", "", "", "manual", self.config)
+        self.assertTrue(p["trackable"])
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["state"], "delivered")
+        self.assertEqual(p["statusText"], "Bezorgd · Buren")
+        self.assertEqual(p["deliveredAt"], "2026-12-03T10:42:00+00:00")
+        self.assertEqual([e["text"] for e in p["events"]], ["Onderweg", "Bezorgd"])
+        self.assertEqual(p["label"], "Some Shop")
+
+    def test_fedex_not_found(self):
+        reply = {"output": {"completeTrackResults": [{"trackResults": [{
+            "error": {"code": "TRACKING.TRACKINGNUMBER.NOTFOUND", "message": "not found"}}]}]}}
+        parcels.http_post_json = lambda url, payload, headers=None: (200, json.dumps(reply).encode())
+        p = parcels.make_parcel("385756776838", "fedex", "", "", "manual", self.config)
+        parcels.refresh_parcel(p, self.config)
+        self.assertIn("FedEx", p["error"])
+
+    def test_ups_out_for_delivery_with_window(self):
+        reply = {"trackResponse": {"shipment": [{"package": [{
+            "currentStatus": {"description": "Out For Delivery Today", "code": "021"},
+            "deliveryDate": [{"type": "SDD", "date": "20261209"}],
+            "deliveryTime": {"startTime": "120000", "endTime": "153000", "type": "CMT"},
+            "activity": [
+                {"date": "20261209", "time": "081500", "status": {"type": "I", "description": "Out For Delivery Today"},
+                 "location": {"address": {"city": "Groningen"}}},
+                {"date": "20261208", "time": "221000", "status": {"type": "I", "description": "Arrived at Facility"},
+                 "location": {"address": {"city": "Eindhoven"}}}]}]}]}}
+        parcels.http_get = lambda url, headers=None: (200, json.dumps(reply).encode())
+        p = parcels.make_parcel("1Z4R61766862042563", "ups", "", "", "manual", self.config)
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["state"], "out_for_delivery")
+        self.assertTrue(p["etaFrom"] and p["etaTo"])
+        self.assertEqual(p["events"][-1]["location"], "Groningen")
+
+    def test_ups_access_point_is_ready_for_pickup(self):
+        reply = {"trackResponse": {"shipment": [{"package": [{
+            "currentStatus": {"description": "Delivered to UPS Access Point"},
+            "activity": [{"date": "20261209", "time": "101500",
+                          "status": {"type": "D", "description": "Delivered to UPS Access Point"}}]}]}]}}
+        parcels.http_get = lambda url, headers=None: (200, json.dumps(reply).encode())
+        p = parcels.make_parcel("1Z4R61766862042563", "ups", "", "", "manual", self.config)
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["state"], "ready_for_pickup")
+
+
 class Lifecycle(unittest.TestCase):
     def test_history_keeps_the_latest_delivered(self):
         status = {"parcels": [], "ignored": [], "errors": []}

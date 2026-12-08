@@ -30,6 +30,8 @@ import email
 import email.policy
 import email.utils
 import fcntl
+import functools
+import getpass
 import html
 import imaplib
 import json
@@ -40,6 +42,7 @@ import ssl
 import subprocess
 import sys
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -264,10 +267,10 @@ def http_get(url: str, headers: dict | None = None) -> tuple[int, bytes]:
         return error.code, error.read(MAX_RESPONSE)[:MAX_RESPONSE]
 
 
-def http_post_form(url: str, form: dict) -> tuple[int, dict]:
+def http_post_form(url: str, form: dict, headers: dict | None = None) -> tuple[int, dict]:
     body = urllib.parse.urlencode(form).encode()
     request = urllib.request.Request(
-        url, data=body, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+        url, data=body, headers={"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
     )
     try:
         with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
@@ -277,6 +280,20 @@ def http_post_form(url: str, form: dict) -> tuple[int, dict]:
             return error.code, json.loads(error.read(MAX_RESPONSE))
         except ValueError:
             return error.code, {}
+
+
+def http_post_json(url: str, payload, headers: dict | None = None) -> tuple[int, bytes]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                 "Content-Type": "application/json", **(headers or {})},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            return response.status, response.read(MAX_RESPONSE + 1)[:MAX_RESPONSE]
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(MAX_RESPONSE)[:MAX_RESPONSE]
 
 
 def secret_lookup(account: str, kind: str) -> str | None:
@@ -616,7 +633,195 @@ def track_gls(code: str, postcode: str, country: str) -> dict:
     }
 
 
+# --- Official APIs: FedEx and UPS, with your own developer keys ----------
+
+API_CARRIERS = {
+    "fedex": {"name": "FedEx", "portal": "https://developer.fedex.com"},
+    "ups": {"name": "UPS", "portal": "https://developer.ups.com"},
+}
+FEDEX_BASE = "https://apis.fedex.com"
+UPS_BASE = "https://onlinetools.ups.com"
+
+
+@functools.lru_cache(maxsize=None)
+def api_credentials(carrier: str) -> tuple[str, str] | None:
+    client_id = secret_lookup(f"api:{carrier}", "client-id")
+    secret = secret_lookup(f"api:{carrier}", "client-secret")
+    return (client_id, secret) if client_id and secret else None
+
+
+@functools.lru_cache(maxsize=None)
+def api_token(carrier: str) -> str:
+    """A bearer token, fetched once per run (they live an hour or more)."""
+    creds = api_credentials(carrier)
+    if not creds:
+        raise TrackingError(f"No {API_CARRIERS[carrier]['name']} API key: parcels api add {carrier}")
+    client_id, secret = creds
+    if carrier == "fedex":
+        status, data = http_post_form(f"{FEDEX_BASE}/oauth/token", {
+            "grant_type": "client_credentials", "client_id": client_id, "client_secret": secret})
+    else:
+        basic = base64.b64encode(f"{client_id}:{secret}".encode()).decode()
+        status, data = http_post_form(f"{UPS_BASE}/security/v1/oauth/token",
+                                      {"grant_type": "client_credentials"},
+                                      {"Authorization": f"Basic {basic}"})
+    token = data.get("access_token") if isinstance(data, dict) else None
+    if status != 200 or not token:
+        detail = ""
+        if isinstance(data, dict):
+            errors = data.get("errors") or data.get("response", {}).get("errors") or []
+            detail = clean((errors[0] or {}).get("message") if errors else data.get("error_description"), 160)
+        raise TrackingError(f"{API_CARRIERS[carrier]['name']} refused the API key (HTTP {status}) {detail}".strip())
+    return token
+
+
+FEDEX_STATES = {
+    "DL": "delivered", "OD": "out_for_delivery", "HL": "ready_for_pickup",
+    "DE": "exception", "SE": "exception", "CA": "exception", "RS": "exception", "DY": "exception",
+    "OC": "registered", "IN": "registered",
+}
+
+
+def track_fedex(code: str, postcode: str, country: str) -> dict:
+    status, body = http_post_json(
+        f"{FEDEX_BASE}/track/v1/trackingnumbers",
+        {"includeDetailedScans": True, "trackingInfo": [{"trackingNumberInfo": {"trackingNumber": code}}]},
+        {"Authorization": f"Bearer {api_token('fedex')}", "X-locale": "nl_NL"},
+    )
+    if status != 200:
+        raise TrackingError(f"FedEx HTTP {status}")
+    payload = json.loads(body)
+    try:
+        result = payload["output"]["completeTrackResults"][0]["trackResults"][0]
+    except (KeyError, IndexError, TypeError):
+        raise TrackingError("FedEx gaf een onverwacht antwoord")
+    if isinstance(result.get("error"), dict):
+        message = clean(result["error"].get("message"))
+        if "NOTFOUND" in str(result["error"].get("code", "")).upper():
+            raise NotFound("FedEx kent deze code (nog) niet")
+        raise TrackingError(f"FedEx: {message}")
+
+    latest = result.get("latestStatusDetail") or {}
+    code_ = str(latest.get("derivedCode") or latest.get("code") or "")
+    state = FEDEX_STATES.get(code_, "in_transit")
+    text = clean(latest.get("description") or latest.get("statusByLocale"))
+    details = result.get("deliveryDetails") or {}
+    where = clean(details.get("locationDescription") or details.get("actualDeliveryAddress", {}).get("city"), 80)
+    if state == "delivered" and where and where.lower() not in text.lower():
+        text = f"{text} · {where}"
+
+    times = {d.get("type"): d.get("dateTime") for d in result.get("dateAndTimes") or [] if isinstance(d, dict)}
+    window = (result.get("estimatedDeliveryTimeWindow") or {}).get("window") or {}
+    eta_from = iso(parse_time(window.get("begins") or times.get("ESTIMATED_DELIVERY")))
+    eta_to = iso(parse_time(window.get("ends")))
+    events = []
+    for scan in reversed(result.get("scanEvents") or []):  # FedEx lists newest first
+        if isinstance(scan, dict):
+            place = scan.get("scanLocation") or {}
+            events.append({"time": iso(parse_time(scan.get("date"))),
+                           "text": clean(scan.get("eventDescription")),
+                           "location": clean(place.get("city"), 60)})
+    shipper = ((result.get("shipperInformation") or {}).get("contact") or {})
+    return {
+        "state": state,
+        "statusText": text,
+        "etaFrom": None if state == "delivered" else eta_from,
+        "etaTo": None if state == "delivered" else eta_to,
+        "deliveredAt": iso(parse_time(times.get("ACTUAL_DELIVERY"))) if state == "delivered" else None,
+        "events": events,
+        "sender": clean(shipper.get("companyName") or shipper.get("personName"), 80),
+    }
+
+
+UPS_OUT_FOR_DELIVERY = re.compile(r"out for delivery|onderweg voor bezorging|wordt vandaag bezorgd|in zustellung", re.I)
+UPS_ACCESS_POINT = re.compile(r"access point|afhaalpunt|servicepunt", re.I)
+UPS_PICKED_UP = re.compile(r"picked up|opgehaald|abgeholt", re.I)
+
+
+def ups_time(date: str | None, clock: str | None) -> str | None:
+    if not date or not re.fullmatch(r"\d{8}", str(date)):
+        return None
+    clock = str(clock or "000000").zfill(6)[:6]
+    try:
+        local = dt.datetime.strptime(f"{date}{clock}", "%Y%m%d%H%M%S").astimezone()
+    except ValueError:
+        return None
+    return iso(local)
+
+
+def track_ups(code: str, postcode: str, country: str) -> dict:
+    url = f"{UPS_BASE}/api/track/v1/details/{urllib.parse.quote(code)}?" + urllib.parse.urlencode(
+        {"locale": "nl_NL", "returnSignature": "false"})
+    status, body = http_get(url, {
+        "Authorization": f"Bearer {api_token('ups')}",
+        "transId": uuid.uuid4().hex[:32],
+        "transactionSrc": APP,
+    })
+    if status == 404:
+        raise NotFound("UPS kent deze code (nog) niet")
+    if status != 200:
+        raise TrackingError(f"UPS HTTP {status}")
+    payload = json.loads(body)
+    try:
+        package = payload["trackResponse"]["shipment"][0]["package"][0]
+    except (KeyError, IndexError, TypeError):
+        raise NotFound("UPS kent deze code (nog) niet")
+
+    activity = [a for a in package.get("activity") or [] if isinstance(a, dict)]  # newest first
+    events = []
+    for item in reversed(activity):
+        address = ((item.get("location") or {}).get("address") or {})
+        events.append({"time": ups_time(item.get("date"), item.get("time")),
+                       "text": clean((item.get("status") or {}).get("description")),
+                       "location": clean(address.get("city"), 60)})
+    latest = (activity[0].get("status") if activity else None) or {}
+    current = package.get("currentStatus") or {}
+    text = clean(current.get("description") or latest.get("description"))
+    kind = str(latest.get("type") or "")
+    if kind == "D":
+        state = "ready_for_pickup" if UPS_ACCESS_POINT.search(text) and not UPS_PICKED_UP.search(text) else "delivered"
+    elif kind == "X":
+        state = "exception"
+    elif kind in ("M", "MV"):
+        state = "registered"
+    elif UPS_OUT_FOR_DELIVERY.search(text) or UPS_OUT_FOR_DELIVERY.search(str(latest.get("description") or "")):
+        state = "out_for_delivery"
+    else:
+        state = "in_transit"
+
+    dates = {d.get("type"): d.get("date") for d in package.get("deliveryDate") or [] if isinstance(d, dict)}
+    window = package.get("deliveryTime") or {}
+    eta_date = dates.get("RDD") or dates.get("SDD")
+    eta_from = eta_to = None
+    if eta_date and state != "delivered":
+        eta_from = ups_time(eta_date, window.get("startTime") or "000000")
+        eta_to = ups_time(eta_date, window.get("endTime")) if window.get("endTime") else None
+    delivered_at = None
+    if state == "delivered":
+        delivered_at = ups_time(dates.get("DEL") or (activity[0].get("date") if activity else None),
+                                window.get("endTime") or (activity[0].get("time") if activity else None))
+    return {
+        "state": state,
+        "statusText": text,
+        "etaFrom": eta_from,
+        "etaTo": eta_to,
+        "deliveredAt": delivered_at,
+        "events": events,
+        "sender": "",
+    }
+
+
 TRACKERS = {"postnl": track_postnl, "dhl": track_dhl, "gls": track_gls}
+API_TRACKERS = {"fedex": track_fedex, "ups": track_ups}
+
+
+def tracker_for(carrier: str):
+    """The lookup for a carrier: public ones always, FedEx/UPS once you have keys."""
+    if carrier in TRACKERS:
+        return TRACKERS[carrier]
+    if carrier in API_TRACKERS and api_credentials(carrier):
+        return API_TRACKERS[carrier]
+    return None
 
 NOTIFY_STATES = {
     "out_for_delivery": "Onderweg naar je toe",
@@ -629,7 +834,7 @@ NOTIFY_STATES = {
 def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
     """Ask the carrier about one parcel. Returns True when its state changed."""
     carrier = parcel.get("carrier")
-    tracker = TRACKERS.get(carrier)
+    tracker = tracker_for(carrier)
     if not tracker:
         parcel["state"] = parcel.get("state") or "unknown"
         parcel["statusText"] = parcel.get("statusText") or ""
@@ -714,14 +919,14 @@ def make_parcel(code: str, carrier: str, label: str, postcode: str, source: str,
         "country": country,
         "source": source,
         "added": iso(now()),
-        "state": "registered" if carrier in TRACKERS else "unknown",
+        "state": "registered" if tracker_for(carrier) else "unknown",
         "statusText": "",
         "etaFrom": None,
         "etaTo": None,
         "deliveredAt": None,
         "events": [],
         "url": tracking_url(carrier, code, postcode or config.get("postcode") or "", country),
-        "trackable": carrier in TRACKERS,
+        "trackable": tracker_for(carrier) is not None,
         "checked": None,
         "error": "",
     }
@@ -1443,6 +1648,42 @@ def cmd_account(args):
     print(f"Added {address}. Test with: parcels scan-mail --dry-run")
 
 
+def cmd_api(args):
+    if args.action == "list":
+        for carrier, info in API_CARRIERS.items():
+            print(f"{info['name']:<6} {'key stored' if api_credentials(carrier) else 'no key':<11} {info['portal']}")
+        return
+    if not args.carrier:
+        raise SystemExit("Which carrier: fedex or ups")
+    account = f"api:{args.carrier}"
+    name = API_CARRIERS[args.carrier]["name"]
+    if args.action == "remove":
+        for kind in ("client-id", "client-secret"):
+            secret_clear(account, kind)
+        print(f"Removed the {name} key.")
+        return
+    client_id = (args.client_id or input(f"{name} API key / client ID: ")).strip()
+    secret = getpass.getpass(f"{name} secret key / client secret (hidden): ").strip()
+    if not client_id or not secret:
+        raise SystemExit("Both are needed.")
+    secret_store(account, "client-id", client_id)
+    secret_store(account, "client-secret", secret)
+    api_credentials.cache_clear()
+    api_token.cache_clear()
+    try:
+        api_token(args.carrier)
+    except (TrackingError, OSError, ValueError) as error:
+        raise SystemExit(f"Stored, but it doesn't work yet: {error}")
+    print(f"{name} key works. {name} parcels are now tracked live; run: parcels refresh")
+    # Parcels already in the list become trackable.
+    with locked():
+        status = load_status()
+        for parcel in status["parcels"]:
+            if parcel.get("carrier") == args.carrier:
+                parcel["trackable"] = True
+        save_status(status)
+
+
 SERVICE = """[Unit]
 Description=Parcels: scan mail for tracking codes and refresh tracking
 After=network-online.target
@@ -1543,6 +1784,12 @@ def main(argv=None):
     p.add_argument("--folder", action="append", help="folder to scan (repeatable), default INBOX")
     p.add_argument("--microsoft-client-id")
     p.set_defaults(func=cmd_account)
+
+    p = sub.add_parser("api", help="FedEx/UPS developer keys for live tracking")
+    p.add_argument("action", choices=("add", "remove", "list"))
+    p.add_argument("carrier", nargs="?", choices=tuple(API_CARRIERS))
+    p.add_argument("--client-id")
+    p.set_defaults(func=cmd_api)
 
     p = sub.add_parser("timer", help="sync in the background with a systemd user timer")
     p.add_argument("action", choices=("install", "remove"))

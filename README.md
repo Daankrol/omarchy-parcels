@@ -21,7 +21,8 @@ bar the moment the shop mails you its Track & Trace code.
 | PostNL | yes | public Track & Trace, needs your postcode |
 | DHL (Parcel / eCommerce NL) | yes | public Track & Trace |
 | GLS Netherlands | yes | public Track & Trace, needs your postcode |
-| UPS, DPD, DHL Express, Amazon, others | link only | these block scripted lookups; the popup links to their site |
+| FedEx, UPS | yes, with your own free API key | official FedEx / UPS tracking APIs, see below |
+| DPD, DHL Express, Amazon, others | from mail | status from the shipping mails, a link to their site, and *Mark delivered* |
 
 ## Install
 
@@ -78,6 +79,31 @@ on personal accounts; it needs OAuth. Two ways:
 ```bash
 parcels account add you@example.com --host imap.example.com --folder INBOX --folder Shop
 ```
+
+## FedEx and UPS
+
+Their websites block scripted lookups, but both have an official tracking API
+that is free to use with your own key. Without a key, FedEx and UPS parcels
+get their status from the shipping mails instead.
+
+**FedEx**: sign in at [developer.fedex.com](https://developer.fedex.com),
+create an organization, then a project with only the *Track API*. Production
+keys need a FedEx account number linked to the organization (open one at
+fedex.com if you don't have one). Then:
+
+```bash
+parcels api add fedex      # API key, then secret key (hidden)
+```
+
+**UPS**: sign in at [developer.ups.com](https://developer.ups.com) with a
+ups.com login, *Create Application*, add the *Tracking* product, and copy the
+client ID and secret. UPS may ask for a UPS account number to link. Then:
+
+```bash
+parcels api add ups
+```
+
+Keys live in your login keyring (`parcels api list`, `parcels api remove ups`).
 
 ## Command line
 
