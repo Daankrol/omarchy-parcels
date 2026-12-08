@@ -23,6 +23,7 @@ spec = importlib.util.spec_from_loader("parcels", loader)
 parcels = importlib.util.module_from_spec(spec)
 loader.exec_module(parcels)
 parcels.notify = lambda *a: None
+parcels.secret_lookup = lambda *a: None  # never the real keyring in tests
 
 
 def extract(name):
@@ -318,6 +319,65 @@ class OfficialApis(unittest.TestCase):
         p = parcels.make_parcel("1Z4R61766862042563", "ups", "", "", "manual", self.config)
         parcels.refresh_parcel(p, self.config)
         self.assertEqual(p["state"], "ready_for_pickup")
+
+
+class Track17(unittest.TestCase):
+    config = {"postcode": "1011AB", "country": "NL"}
+
+    def setUp(self):
+        self.saved = (parcels.t17_key, parcels.http_post_json)
+        parcels.t17_key = lambda: "key"
+
+    def tearDown(self):
+        parcels.t17_key, parcels.http_post_json = self.saved
+
+    def reply(self, by_endpoint):
+        calls = []
+        def fake(url, payload, headers=None):
+            endpoint = url.rsplit("/", 1)[1]
+            calls.append((endpoint, payload))
+            return 200, json.dumps({"code": 0, "data": by_endpoint[endpoint]}).encode()
+        parcels.http_post_json = fake
+        return calls
+
+    def test_new_parcel_is_registered_once(self):
+        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838"}]},
+                            "register": {"accepted": [{"number": "385756776838"}], "rejected": []}})
+        p = parcels.make_parcel("385756776838", "fedex", "", "", "mail", self.config)
+        self.assertTrue(p["trackable"])
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual([c[0] for c in calls], ["gettrackinfo", "register"])
+        self.assertEqual(calls[1][1][0]["carrier"], 100003)
+        self.assertEqual(p["state"], "registered")
+
+    def test_old_parcel_is_not_registered(self):
+        calls = self.reply({"gettrackinfo": {"accepted": [], "rejected": [{"number": "385756776838"}]}})
+        p = parcels.make_parcel("385756776838", "fedex", "", "", "mail", self.config)
+        p["added"] = "2026-01-01T10:00:00+00:00"
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual([c[0] for c in calls], ["gettrackinfo"])
+        self.assertIn("17TRACK", p["error"])
+
+    def test_delivered_with_dutch_text(self):
+        self.reply({"gettrackinfo": {"accepted": [{"number": "385756776838", "track_info": {
+            "latest_status": {"status": "Delivered", "sub_status": "Delivered_Other"},
+            "latest_event": {"time_utc": "2026-12-03T10:42:00Z", "description": "Delivered",
+                             "description_translation": {"lang": "nl", "description": "Bezorgd bij buren"}},
+            "time_metrics": {"estimated_delivery_date": {"from": None, "to": None}},
+            "tracking": {"providers": [{"events": [
+                {"time_utc": "2026-12-03T10:42:00Z", "description": "Delivered",
+                 "description_translation": {"description": "Bezorgd bij buren"}, "location": "GRONINGEN"},
+                {"time_utc": "2026-12-02T07:00:00Z", "description": "On the way", "location": "EINDHOVEN"}]}]}}}]}})
+        p = parcels.make_parcel("385756776838", "fedex", "", "", "mail", self.config)
+        parcels.refresh_parcel(p, self.config)
+        self.assertEqual(p["state"], "delivered")
+        self.assertEqual(p["statusText"], "Bezorgd bij buren")
+        self.assertEqual(p["deliveredAt"], "2026-12-03T10:42:00+00:00")
+        self.assertEqual([e["location"] for e in p["events"]], ["EINDHOVEN", "GRONINGEN"])
+
+    def test_free_carriers_never_use_quota(self):
+        parcels.http_post_json = lambda *a, **k: self.fail("PostNL must not go through 17TRACK")
+        self.assertIs(parcels.tracker_for("postnl"), parcels.track_postnl)
 
 
 class Lifecycle(unittest.TestCase):

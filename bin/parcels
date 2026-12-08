@@ -821,6 +821,94 @@ def track_ups(code: str, postcode: str, country: str) -> dict:
     }
 
 
+# --- 17TRACK: one key for every carrier the others can't follow ----------
+#
+# Each tracking number costs one quota unit, once, when it is registered
+# (200 free for a new account). So it is only used for carriers without a
+# free lookup, and only for parcels that are still on their way.
+
+T17_BASE = "https://api.17track.net/track/v2.4"
+T17_CARRIERS = {"ups": 100002, "fedex": 100003, "dpd": 100811, "dhl-express": 100001}
+T17_STATES = {
+    "NotFound": "registered", "InfoReceived": "registered", "InTransit": "in_transit",
+    "AvailableForPickup": "ready_for_pickup", "OutForDelivery": "out_for_delivery",
+    "DeliveryFailure": "exception", "Exception": "exception", "Delivered": "delivered",
+    "Expired": "unknown",
+}
+T17_MAX_AGE = dt.timedelta(days=30)
+
+
+@functools.lru_cache(maxsize=None)
+def t17_key() -> str | None:
+    return secret_lookup("api:17track", "token")
+
+
+def t17_call(endpoint: str, payload) -> dict:
+    status, body = http_post_json(f"{T17_BASE}/{endpoint}", payload, {"17token": t17_key() or ""})
+    if status == 401:
+        raise TrackingError("17TRACK weigert de sleutel (verkeerd, of IP-beperking aan)")
+    if status == 429:
+        raise TrackingError("17TRACK: te veel verzoeken, later opnieuw")
+    if status != 200:
+        raise TrackingError(f"17TRACK HTTP {status}")
+    data = json.loads(body)
+    if not isinstance(data, dict) or data.get("code") != 0:
+        raise TrackingError(f"17TRACK: {clean(data, 160)}")
+    return data.get("data") or {}
+
+
+def t17_text(event: dict) -> str:
+    translated = event.get("description_translation") or {}
+    return clean(translated.get("description") or event.get("description"))
+
+
+def track_17track(code: str, postcode: str, country: str, carrier: str = "other", added: str | None = None) -> dict:
+    entry = {"number": code}
+    if carrier in T17_CARRIERS:
+        entry["carrier"] = T17_CARRIERS[carrier]
+    data = t17_call("gettrackinfo", [entry])
+    accepted = data.get("accepted") or []
+    if not accepted:
+        # Not registered yet: that costs one unit of quota, so only for a recent parcel.
+        if (parse_time(added) or now()) < now() - T17_MAX_AGE:
+            raise TrackingError("Te oud om nog bij 17TRACK aan te melden")
+        reg = dict(entry, lang="nl", auto_detection=True)
+        if postcode:
+            reg["destination_postal_code"] = postcode
+        result = t17_call("register", [reg])
+        for rejected in result.get("rejected") or []:
+            error = rejected.get("error") or {}
+            if error.get("code") == -18019903:
+                raise NotFound("17TRACK herkent de vervoerder van deze code niet")
+            if error.get("code") != -18019901:  # -18019901: already registered, fine
+                raise TrackingError(f"17TRACK: {clean(error.get('message'), 160)}")
+        return {"state": "registered", "statusText": "Aangemeld bij 17TRACK, eerste update volgt",
+                "etaFrom": None, "etaTo": None, "deliveredAt": None, "events": [], "sender": ""}
+
+    info = (accepted[0] or {}).get("track_info") or {}
+    latest = info.get("latest_status") or {}
+    state = T17_STATES.get(str(latest.get("status")), "in_transit")
+    events = []
+    for provider in (info.get("tracking") or {}).get("providers") or []:
+        for event in provider.get("events") or []:
+            if isinstance(event, dict):
+                events.append({"time": iso(parse_time(event.get("time_utc") or event.get("time_iso"))),
+                               "text": t17_text(event), "location": clean(event.get("location"), 60)})
+    events.sort(key=lambda e: e["time"] or "")
+    last = info.get("latest_event") or {}
+    estimate = (info.get("time_metrics") or {}).get("estimated_delivery_date") or {}
+    delivered_at = iso(parse_time(last.get("time_utc") or last.get("time_iso"))) if state == "delivered" else None
+    return {
+        "state": state,
+        "statusText": t17_text(last) or (events[-1]["text"] if events else ""),
+        "etaFrom": None if state == "delivered" else iso(parse_time(estimate.get("from"))),
+        "etaTo": None if state == "delivered" else iso(parse_time(estimate.get("to"))),
+        "deliveredAt": delivered_at,
+        "events": events,
+        "sender": "",
+    }
+
+
 TRACKERS = {"postnl": track_postnl, "dhl": track_dhl, "gls": track_gls}
 # Carriers that show a parcel only with the postcode it is going to.
 POSTCODE_CARRIERS = ("postnl", "gls")
@@ -845,12 +933,15 @@ def postcode_candidates(parcel: dict, config: dict) -> list[str]:
 API_TRACKERS = {"fedex": track_fedex, "ups": track_ups}
 
 
-def tracker_for(carrier: str):
-    """The lookup for a carrier: public ones always, FedEx/UPS once you have keys."""
+def tracker_for(carrier: str, parcel: dict | None = None):
+    """The lookup for a carrier: the free public ones, then FedEx/UPS with
+    their own keys, then 17TRACK for everything else if you have its key."""
     if carrier in TRACKERS:
         return TRACKERS[carrier]
     if carrier in API_TRACKERS and api_credentials(carrier):
         return API_TRACKERS[carrier]
+    if t17_key():
+        return functools.partial(track_17track, carrier=carrier, added=(parcel or {}).get("added"))
     return None
 
 NOTIFY_STATES = {
@@ -886,7 +977,7 @@ def confirm_dhl_postcode(parcel: dict, config: dict, country: str) -> None:
 def refresh_parcel(parcel: dict, config: dict, force: bool = False) -> bool:
     """Ask the carrier about one parcel. Returns True when its state changed."""
     carrier = parcel.get("carrier")
-    tracker = tracker_for(carrier)
+    tracker = tracker_for(carrier, parcel)
     if not tracker:
         parcel["state"] = parcel.get("state") or "unknown"
         parcel["statusText"] = parcel.get("statusText") or ""
@@ -1761,10 +1852,34 @@ def cmd_account(args):
 def cmd_api(args):
     if args.action == "list":
         for carrier, info in API_CARRIERS.items():
-            print(f"{info['name']:<6} {'key stored' if api_credentials(carrier) else 'no key':<11} {info['portal']}")
+            print(f"{info['name']:<8} {'key stored' if api_credentials(carrier) else 'no key':<11} {info['portal']}")
+        print(f"{'17TRACK':<8} {'key stored' if t17_key() else 'no key':<11} https://api.17track.net")
         return
     if not args.carrier:
-        raise SystemExit("Which carrier: fedex or ups")
+        raise SystemExit("Which one: 17track, fedex or ups")
+    if args.carrier == "17track":
+        if args.action == "remove":
+            secret_clear("api:17track", "token")
+            print("Removed the 17TRACK key.")
+            return
+        key = getpass.getpass("17TRACK security key (hidden): ").strip()
+        if not key:
+            raise SystemExit("No key given.")
+        secret_store("api:17track", "token", key)
+        t17_key.cache_clear()
+        try:
+            quota = t17_call("getquota", {})
+        except (TrackingError, OSError, ValueError) as error:
+            raise SystemExit(f"Stored, but it doesn't work yet: {error}")
+        print(f"17TRACK key works: {quota.get('quota_remain', '?')} of {quota.get('quota_total', '?')} "
+              "tracking numbers left. Parcels from carriers without a free lookup now use it.")
+        with locked():
+            status = load_status()
+            for parcel in status["parcels"]:
+                if parcel.get("carrier") not in TRACKERS:
+                    parcel["trackable"] = True
+            save_status(status)
+        return
     account = f"api:{args.carrier}"
     name = API_CARRIERS[args.carrier]["name"]
     if args.action == "remove":
@@ -1905,7 +2020,7 @@ def main(argv=None):
 
     p = sub.add_parser("api", help="FedEx/UPS developer keys for live tracking")
     p.add_argument("action", choices=("add", "remove", "list"))
-    p.add_argument("carrier", nargs="?", choices=tuple(API_CARRIERS))
+    p.add_argument("carrier", nargs="?", choices=("17track",) + tuple(API_CARRIERS))
     p.add_argument("--client-id")
     p.set_defaults(func=cmd_api)
 

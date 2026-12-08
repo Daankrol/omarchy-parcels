@@ -22,7 +22,7 @@ bar the moment the shop mails you its Track & Trace code.
 | DHL (Parcel / eCommerce NL) | yes | public Track & Trace |
 | GLS Netherlands | yes | public Track & Trace, needs your postcode |
 | FedEx, UPS | yes, with your own free API key | official FedEx / UPS tracking APIs, see below |
-| DPD, DHL Express, Amazon, others | from mail | status from the shipping mails, a link to their site, and *Mark delivered* |
+| DPD, DHL Express, Amazon, others | with a 17TRACK key | otherwise status from the shipping mails, a link, and *Mark delivered* |
 
 ## Install
 
@@ -81,9 +81,26 @@ on personal accounts; it needs OAuth. Two ways:
 parcels account add you@example.com --host imap.example.com --folder INBOX --folder Shop
 ```
 
+## 17TRACK: every other carrier with one key
+
+[17TRACK](https://api.17track.net) follows FedEx, UPS, DPD, DHL Express,
+Amazon and about 3,000 more. A new account gets 200 tracking numbers free
+(one-time); each parcel uses one, once, when it is first looked up. To make
+them last, `parcels` uses 17TRACK only for carriers without a free lookup
+(PostNL, DHL and GLS never use it), and only for parcels from the last 30 days
+that are still on their way.
+
+Sign up at [api.17track.net](https://api.17track.net), copy the *Security
+Key* from Settings, then:
+
+```bash
+parcels api add 17track     # paste the key (hidden); shows how many numbers are left
+```
+
 ## FedEx and UPS
 
-Their websites block scripted lookups, but both have an official tracking API
+With a 17TRACK key you don't need this. Their websites block scripted
+lookups, but both have an official tracking API
 that is free to use with your own key. Without a key, FedEx and UPS parcels
 get their status from the shipping mails instead.
 
