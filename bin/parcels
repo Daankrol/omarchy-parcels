@@ -1856,7 +1856,14 @@ def cmd_api(args):
     if args.action == "list":
         for carrier, info in API_CARRIERS.items():
             print(f"{info['name']:<8} {'key stored' if api_credentials(carrier) else 'no key':<11} {info['portal']}")
-        print(f"{'17TRACK':<8} {'key stored' if t17_key() else 'no key':<11} https://api.17track.net")
+        line = f"{'17TRACK':<8} {'key stored' if t17_key() else 'no key':<11} https://api.17track.net"
+        if t17_key():
+            try:
+                quota = t17_call("getquota", {})
+                line += f"  ({quota.get('quota_remain', '?')} of {quota.get('quota_total', '?')} tracking numbers left)"
+            except (TrackingError, OSError, ValueError) as error:
+                line += f"  (quota unknown: {error})"
+        print(line)
         return
     if not args.carrier:
         raise SystemExit("Which one: 17track, fedex or ups")
