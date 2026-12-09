@@ -430,6 +430,40 @@ class Language(unittest.TestCase):
         self.assertIn("doesn't know", str(raised.exception))
 
 
+class Permissions(unittest.TestCase):
+    def mode(self, path):
+        return path.stat().st_mode & 0o777
+
+    def test_saved_files_and_folders_are_owner_only(self):
+        parcels.save_status({"parcels": [], "ignored": [], "errors": []})
+        parcels.save_config(dict(parcels.DEFAULT_CONFIG))
+        self.assertEqual(self.mode(parcels.STATUS_FILE), 0o600)
+        self.assertEqual(self.mode(parcels.CONFIG_FILE), 0o600)
+        self.assertEqual(self.mode(parcels.STATE_DIR), 0o700)
+        self.assertEqual(self.mode(parcels.CONFIG_DIR), 0o700)
+        with parcels.locked():
+            pass
+        self.assertEqual(self.mode(parcels.LOCK_FILE), 0o600)
+        self.assertEqual([p.name for p in parcels.STATE_DIR.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_upgrade_tightens_what_older_versions_left_readable(self):
+        parcels.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        parcels.STATE_DIR.chmod(0o755)
+        for path in (parcels.STATUS_FILE, parcels.LOCK_FILE, parcels.STATE_DIR / "parcels.json.tmp"):
+            path.write_text("{}")
+            path.chmod(0o644)
+        parcels.secure_files()
+        self.assertEqual(self.mode(parcels.STATE_DIR), 0o700)
+        for path in (parcels.STATUS_FILE, parcels.LOCK_FILE, parcels.STATE_DIR / "parcels.json.tmp"):
+            self.assertEqual(self.mode(path), 0o600, path.name)
+
+    def test_a_failed_write_leaves_no_temporary_file(self):
+        with self.assertRaises(TypeError):
+            parcels.write_json(parcels.STATUS_FILE, {"bad": object()})
+        self.assertEqual([p.name for p in parcels.STATE_DIR.iterdir() if p.name.endswith(".tmp")
+                          and p.name.startswith(".")], [])
+
+
 class Lifecycle(unittest.TestCase):
     def test_history_keeps_the_latest_delivered(self):
         status = {"parcels": [], "ignored": [], "errors": []}

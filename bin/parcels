@@ -41,6 +41,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import urllib.error
@@ -213,21 +214,53 @@ def read_json(path: Path, default):
         return default
 
 
-def write_json(path: Path, data, mode: int = 0o600) -> None:
-    """Atomic write, so the widget's FileView never reads half a file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    os.replace(tmp, path)
+PRIVATE_DIR = 0o700
+PRIVATE_FILE = 0o600
+
+
+def private_dir(path: Path) -> None:
+    """Make an owner-only folder, or narrow one that already exists."""
+    path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR)
+    if path.stat().st_mode & 0o777 != PRIVATE_DIR:
+        path.chmod(PRIVATE_DIR)
+
+
+def secure_files() -> None:
+    """Tighten what older versions left readable to other users: the state
+    and config folders and every file in them. The files hold mail-derived
+    addresses, tracking codes and postcodes."""
+    for folder in (STATE_DIR, CONFIG_DIR):
+        if not folder.is_dir():
+            continue
+        private_dir(folder)
+        for entry in folder.iterdir():
+            with contextlib.suppress(OSError):
+                if entry.is_file() and not entry.is_symlink() and entry.stat().st_mode & 0o077:
+                    entry.chmod(PRIVATE_FILE)
+
+
+def write_json(path: Path, data) -> None:
+    """Atomic, owner-only write, so the widget's FileView never reads half a
+    file and nobody else can read it at all. The temporary file gets a fresh,
+    unpredictable name and mode 0600 from mkstemp."""
+    private_dir(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 @contextlib.contextmanager
 def locked():
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "w") as handle:
+    private_dir(STATE_DIR)
+    fd = os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT, PRIVATE_FILE)
+    with os.fdopen(fd, "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
@@ -264,7 +297,7 @@ def save_status(status: dict) -> None:
     status["updated"] = iso(now())
     status["parcels"].sort(key=sort_key)
     status["ignored"] = status["ignored"][-500:]
-    write_json(STATUS_FILE, status, 0o644)
+    write_json(STATUS_FILE, status)
 
 
 def sort_key(parcel: dict):
@@ -2066,6 +2099,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_timer)
 
     args = parser.parse_args(argv)
+    secure_files()
     if args.command == "account" and args.action != "list" and not args.email:
         parser.error("account add/remove needs an email address")
     args.func(args)

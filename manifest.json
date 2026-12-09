@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "daankrol.parcels",
   "name": "Parcels",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "daankrol",
   "license": "MIT",
   "description": "PostNL, DHL, GLS, UPS and DPD parcels in the Omarchy bar, added automatically from tracking codes in your mail.",
