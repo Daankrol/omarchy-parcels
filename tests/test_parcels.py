@@ -17,6 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+# Pin the display language; tests that need another one call use_language().
+LANGUAGE_FILE = Path(tempfile.mkdtemp()) / "language"
+LANGUAGE_FILE.write_text("nl\n")
+os.environ["OMARCHY_LANGUAGE_FILE"] = str(LANGUAGE_FILE)
 
 loader = importlib.machinery.SourceFileLoader("parcels", str(ROOT / "bin" / "parcels"))
 spec = importlib.util.spec_from_loader("parcels", loader)
@@ -24,6 +28,14 @@ parcels = importlib.util.module_from_spec(spec)
 loader.exec_module(parcels)
 parcels.notify = lambda *a: None
 parcels.secret_lookup = lambda *a: None  # never the real keyring in tests
+
+
+def use_language(code):
+    if code is None:
+        LANGUAGE_FILE.unlink(missing_ok=True)
+    else:
+        LANGUAGE_FILE.write_text(code + "\n")
+    parcels.ui_language.cache_clear()
 
 
 def extract(name):
@@ -378,6 +390,44 @@ class Track17(unittest.TestCase):
     def test_free_carriers_never_use_quota(self):
         parcels.http_post_json = lambda *a, **k: self.fail("PostNL must not go through 17TRACK")
         self.assertIs(parcels.tracker_for("postnl"), parcels.track_postnl)
+
+
+class Language(unittest.TestCase):
+    def tearDown(self):
+        use_language("nl")
+
+    def test_follows_omarchy_language_and_defaults_to_english(self):
+        use_language(None)
+        self.assertEqual(parcels.ui_language(), "en")
+        self.assertEqual(parcels.humanize("DELIVERED_AT_NEIGHBOURS"), "Delivered to the neighbours")
+        use_language("nl")
+        self.assertEqual(parcels.humanize("DELIVERED_AT_NEIGHBOURS"), "Bezorgd bij de buren")
+        use_language("pt-BR")
+        self.assertEqual(parcels.tr("Delivered", "Bezorgd"), "Delivered")
+        use_language("<script>")
+        self.assertEqual(parcels.ui_language(), "en")
+
+    def test_every_dhl_text_has_both_languages(self):
+        for code, pair in parcels.DHL_TEXT.items():
+            self.assertEqual(len(pair), 2, code)
+            self.assertTrue(all(pair), code)
+
+    def test_carriers_are_asked_in_the_display_language(self):
+        urls = []
+        def fake(url, headers=None):
+            urls.append(url)
+            return 404, b""
+        parcels.http_get = fake
+        for code, want in (("en", "language=en"), ("nl", "language=nl")):
+            use_language(code)
+            with self.assertRaises(parcels.TrackingError) as raised:
+                parcels.track_postnl("3SABCD1234567", "1011AB", "NL")
+            self.assertIn(want, urls[-1])
+        use_language("en")
+        with self.assertRaises(parcels.NotFound) as raised:
+            parcels.track_gls("123456789012", "1011AB", "NL")
+        self.assertIn("/details/en-GB", urls[-1])
+        self.assertIn("doesn't know", str(raised.exception))
 
 
 class Lifecycle(unittest.TestCase):

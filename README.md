@@ -26,6 +26,11 @@ bar the moment the shop mails you its Track & Trace code.
 | FedEx, UPS | yes, with your own free API key | official FedEx / UPS tracking APIs, see below |
 | DPD, DHL Express, Amazon, others | with a 17TRACK key | otherwise status from the shipping mails, a link, and *Mark delivered* |
 
+Everything follows Omarchy's language (Setup > Region > Language): the
+popup, notifications and the carriers' own status texts are English, or Dutch
+when Omarchy is set to Dutch. Parcels already delivered keep the text they
+were saved with.
+
 ## Install
 
 ```bash

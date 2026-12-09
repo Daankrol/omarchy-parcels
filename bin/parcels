@@ -55,6 +55,32 @@ STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / APP
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STATUS_FILE = STATE_DIR / "parcels.json"
 MAIL_FILE = STATE_DIR / "mail.json"
+
+
+@functools.lru_cache(maxsize=1)
+def ui_language() -> str:
+    """Omarchy's display language (Setup > Region > Language), read the way
+    the shell reads it: a missing or odd file means English."""
+    path = os.environ.get("OMARCHY_LANGUAGE_FILE") or str(
+        Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "omarchy" / "language")
+    try:
+        code = Path(path).read_text().strip()
+    except OSError:
+        return "en"
+    return code if re.fullmatch(r"[a-z]{2,3}(-[A-Za-z]{2})?", code) else "en"
+
+
+def dutch() -> bool:
+    return ui_language().split("-")[0] == "nl"
+
+
+def tr(en: str, nl: str) -> str:
+    """Text for the popup and notifications, in Dutch or else English."""
+    return nl if dutch() else en
+
+
+def pick(pair: tuple[str, str]) -> str:
+    return tr(*pair)
 LOCK_FILE = STATE_DIR / "lock"
 
 USER_AGENT = (
@@ -397,7 +423,7 @@ def track_postnl(code: str, postcode: str, country: str) -> dict:
     key = f"{code}-{country}-{postcode}" if postcode else code
     url = (
         "https://jouw.postnl.nl/track-and-trace/api/trackAndTrace/"
-        f"{urllib.parse.quote(key)}?language=nl"
+        f"{urllib.parse.quote(key)}?language={tr('en', 'nl')}"
     )
     status, body = http_get(url)
     if status != 200:
@@ -405,10 +431,10 @@ def track_postnl(code: str, postcode: str, country: str) -> dict:
     payload = json.loads(body)
     colli = payload.get("colli") if isinstance(payload, dict) else None
     if not isinstance(colli, dict) or not colli:
-        raise NotFound("PostNL kent deze code (met deze postcode) nog niet")
+        raise NotFound(tr("PostNL doesn't know this code (with this postcode) yet", "PostNL kent deze code (met deze postcode) nog niet"))
     item = colli.get(code) or next(iter(colli.values()))
     if not isinstance(item, dict):
-        raise TrackingError("PostNL gaf een onverwacht antwoord")
+        raise TrackingError(tr("PostNL sent an unexpected answer", "PostNL gaf een onverwacht antwoord"))
 
     events = []
     for obs in item.get("observations") or []:
@@ -438,7 +464,7 @@ def track_postnl(code: str, postcode: str, country: str) -> dict:
     observations = item.get("observations") or []
     if observations and isinstance(observations[-1], dict):
         last_code = str(observations[-1].get("observationCode") or "")
-    if last_code.startswith(("J05", "J06")) or "niet thuis" in (events[-1]["text"].lower() if events else ""):
+    if last_code.startswith(("J05", "J06")) or any(w in (events[-1]["text"].lower() if events else "") for w in ("niet thuis", "not home")):
         state = "exception" if state != "delivered" else state
 
     route = item.get("routeInformation") if isinstance(item.get("routeInformation"), dict) else {}
@@ -481,35 +507,35 @@ def window(value) -> tuple[str | None, str | None] | None:
 
 
 DHL_TEXT = {
-    "PRENOTIFICATION_RECEIVED": "Zending aangemeld",
-    "DATA_RECEIVED_WITH_PREFIX_LABEL": "Gegevens ontvangen",
-    "SHIPMENT_ACCEPTANCE_PARCELSHOP": "Afgegeven bij DHL ServicePoint",
-    "PARCEL_SORTED_AT_HUB": "Gesorteerd",
-    "INFORMATION_ON_DELIVERY_TRANSMITTED": "Bezorgmoment bekend",
-    "OUT_FOR_DELIVERY": "Onderweg naar je toe",
-    "NOT_HOME": "Niet thuis",
-    "DELIVERED": "Bezorgd",
-    "DELIVERED_AT_NEIGHBOURS": "Bezorgd bij de buren",
-    "DELIVERED_AT_PARCELSHOP": "Ligt klaar bij DHL ServicePoint",
-    "DELIVERED_AT_PARCELSTATION": "Ligt klaar in DHL Locker",
-    "AWAITING_RECEIVER_COLLECTION": "Ligt klaar om op te halen",
-    "COLLECTED_AT_PARCELSHOP": "Opgehaald bij DHL ServicePoint",
-    "COLLECTED_AT_PARCELSTATION": "Opgehaald uit DHL Locker",
-    "ARRIVED_AT_DELIVERY_FACILITY": "Aangekomen in je regio",
-    "PARCEL_ARRIVED_AT_LOCAL_DEPOT": "Ligt in het depot in je regio",
-    "INTERVENTION_RECEIVER_REQUESTS_DELIVERY_AT_ANOTHER_TIME/DATE": "Andere bezorgdag gekozen",
-    "INTERVENTION_DELIVERY_SCHEDULED_AT_ANOTHER_TIME/DATE": "Wacht in het depot tot de gekozen bezorgdag",
-    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER": "Bezorgdag gewijzigd door het depot",
-    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER_REASON_CLOSED": "Adres was gesloten, nieuwe bezorgdag",
-    "PARCEL_RETURNED_FROM_ROUTE": "Terug naar het depot",
-    "PARCEL_ARRIVED_AT_DEPOT": "Aangekomen bij het depot",
-    "PARCEL_SORTED_AT_DEPOT": "Gesorteerd in het depot",
-    "PARCEL_HANDED_OVER_TO_DRIVER": "Meegegeven aan de bezorger",
+    "PRENOTIFICATION_RECEIVED": ("Shipment announced", "Zending aangemeld"),
+    "DATA_RECEIVED_WITH_PREFIX_LABEL": ("Details received", "Gegevens ontvangen"),
+    "SHIPMENT_ACCEPTANCE_PARCELSHOP": ("Dropped off at a DHL ServicePoint", "Afgegeven bij DHL ServicePoint"),
+    "PARCEL_SORTED_AT_HUB": ("Sorted", "Gesorteerd"),
+    "INFORMATION_ON_DELIVERY_TRANSMITTED": ("Delivery time known", "Bezorgmoment bekend"),
+    "OUT_FOR_DELIVERY": ("Out for delivery", "Onderweg naar je toe"),
+    "NOT_HOME": ("Not home", "Niet thuis"),
+    "DELIVERED": ("Delivered", "Bezorgd"),
+    "DELIVERED_AT_NEIGHBOURS": ("Delivered to the neighbours", "Bezorgd bij de buren"),
+    "DELIVERED_AT_PARCELSHOP": ("Ready at a DHL ServicePoint", "Ligt klaar bij DHL ServicePoint"),
+    "DELIVERED_AT_PARCELSTATION": ("Ready in a DHL Locker", "Ligt klaar in DHL Locker"),
+    "AWAITING_RECEIVER_COLLECTION": ("Ready to pick up", "Ligt klaar om op te halen"),
+    "COLLECTED_AT_PARCELSHOP": ("Picked up at a DHL ServicePoint", "Opgehaald bij DHL ServicePoint"),
+    "COLLECTED_AT_PARCELSTATION": ("Picked up from a DHL Locker", "Opgehaald uit DHL Locker"),
+    "ARRIVED_AT_DELIVERY_FACILITY": ("Arrived in your area", "Aangekomen in je regio"),
+    "PARCEL_ARRIVED_AT_LOCAL_DEPOT": ("At the depot in your area", "Ligt in het depot in je regio"),
+    "INTERVENTION_RECEIVER_REQUESTS_DELIVERY_AT_ANOTHER_TIME/DATE": ("Another delivery day chosen", "Andere bezorgdag gekozen"),
+    "INTERVENTION_DELIVERY_SCHEDULED_AT_ANOTHER_TIME/DATE": ("Waiting at the depot until the chosen delivery day", "Wacht in het depot tot de gekozen bezorgdag"),
+    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER": ("Delivery day changed by the depot", "Bezorgdag gewijzigd door het depot"),
+    "DELIVERY_DATE_CHANGED_BY_DEPOT_MANAGER_REASON_CLOSED": ("Address was closed, new delivery day", "Adres was gesloten, nieuwe bezorgdag"),
+    "PARCEL_RETURNED_FROM_ROUTE": ("Back to the depot", "Terug naar het depot"),
+    "PARCEL_ARRIVED_AT_DEPOT": ("Arrived at the depot", "Aangekomen bij het depot"),
+    "PARCEL_SORTED_AT_DEPOT": ("Sorted at the depot", "Gesorteerd in het depot"),
+    "PARCEL_HANDED_OVER_TO_DRIVER": ("Handed to the driver", "Meegegeven aan de bezorger"),
 }
 
 
 def humanize(code: str) -> str:
-    return DHL_TEXT.get(code) or code.replace("_", " ").capitalize()
+    return pick(DHL_TEXT[code]) if code in DHL_TEXT else code.replace("_", " ").capitalize()
 
 
 def track_dhl(code: str, postcode: str, country: str) -> dict:
@@ -523,13 +549,13 @@ def track_dhl(code: str, postcode: str, country: str) -> dict:
         if status != 404:
             break
     if status == 404:
-        raise NotFound("DHL kent deze code (nog) niet")
+        raise NotFound(tr("DHL doesn't know this code (yet)", "DHL kent deze code (nog) niet"))
     if status != 200:
         raise TrackingError(f"DHL HTTP {status}")
     payload = json.loads(body)
     item = payload[0] if isinstance(payload, list) and payload else payload
     if not isinstance(item, dict):
-        raise TrackingError("DHL gaf een onverwacht antwoord")
+        raise TrackingError(tr("DHL sent an unexpected answer", "DHL gaf een onverwacht antwoord"))
     raw_events = [e for e in item.get("events") or [] if isinstance(e, dict)]
     events = [
         {
@@ -590,19 +616,19 @@ def track_dhl(code: str, postcode: str, country: str) -> dict:
 
 def track_gls(code: str, postcode: str, country: str) -> dict:
     if not postcode:
-        raise TrackingError("GLS toont een pakket alleen met postcode: parcels config --postcode")
+        raise TrackingError(tr("GLS only shows a parcel with its postcode: parcels config --postcode", "GLS toont een pakket alleen met postcode: parcels config --postcode"))
     url = (
         f"https://apm.gls.nl/api/tracktrace/v1/{urllib.parse.quote(code)}"
-        f"/postalcode/{urllib.parse.quote(postcode)}/details/nl-NL"
+        f"/postalcode/{urllib.parse.quote(postcode)}/details/{tr('en-GB', 'nl-NL')}"
     )
     status, body = http_get(url)
     if status == 204 or not body:
-        raise NotFound("GLS kent deze code met deze postcode (nog) niet")
+        raise NotFound(tr("GLS doesn't know this code with this postcode (yet)", "GLS kent deze code met deze postcode (nog) niet"))
     if status != 200:
         raise TrackingError(f"GLS HTTP {status}")
     item = json.loads(body)
     if not isinstance(item, dict) or not isinstance(item.get("scans"), list):
-        raise TrackingError("GLS gaf een onverwacht antwoord")
+        raise TrackingError(tr("GLS sent an unexpected answer", "GLS gaf een onverwacht antwoord"))
     scans = [s for s in item["scans"] if isinstance(s, dict)]
     scans.sort(key=lambda s: str(s.get("dateTime") or ""))
     events = [
@@ -696,7 +722,7 @@ def track_fedex(code: str, postcode: str, country: str) -> dict:
     status, body = http_post_json(
         f"{FEDEX_BASE}/track/v1/trackingnumbers",
         {"includeDetailedScans": True, "trackingInfo": [{"trackingNumberInfo": {"trackingNumber": code}}]},
-        {"Authorization": f"Bearer {api_token('fedex')}", "X-locale": "nl_NL"},
+        {"Authorization": f"Bearer {api_token('fedex')}", "X-locale": tr("en_US", "nl_NL")},
     )
     if status != 200:
         raise TrackingError(f"FedEx HTTP {status}")
@@ -704,11 +730,11 @@ def track_fedex(code: str, postcode: str, country: str) -> dict:
     try:
         result = payload["output"]["completeTrackResults"][0]["trackResults"][0]
     except (KeyError, IndexError, TypeError):
-        raise TrackingError("FedEx gaf een onverwacht antwoord")
+        raise TrackingError(tr("FedEx sent an unexpected answer", "FedEx gaf een onverwacht antwoord"))
     if isinstance(result.get("error"), dict):
         message = clean(result["error"].get("message"))
         if "NOTFOUND" in str(result["error"].get("code", "")).upper():
-            raise NotFound("FedEx kent deze code (nog) niet")
+            raise NotFound(tr("FedEx doesn't know this code (yet)", "FedEx kent deze code (nog) niet"))
         raise TrackingError(f"FedEx: {message}")
 
     latest = result.get("latestStatusDetail") or {}
@@ -761,21 +787,21 @@ def ups_time(date: str | None, clock: str | None) -> str | None:
 
 def track_ups(code: str, postcode: str, country: str) -> dict:
     url = f"{UPS_BASE}/api/track/v1/details/{urllib.parse.quote(code)}?" + urllib.parse.urlencode(
-        {"locale": "nl_NL", "returnSignature": "false"})
+        {"locale": tr("en_US", "nl_NL"), "returnSignature": "false"})
     status, body = http_get(url, {
         "Authorization": f"Bearer {api_token('ups')}",
         "transId": uuid.uuid4().hex[:32],
         "transactionSrc": APP,
     })
     if status == 404:
-        raise NotFound("UPS kent deze code (nog) niet")
+        raise NotFound(tr("UPS doesn't know this code (yet)", "UPS kent deze code (nog) niet"))
     if status != 200:
         raise TrackingError(f"UPS HTTP {status}")
     payload = json.loads(body)
     try:
         package = payload["trackResponse"]["shipment"][0]["package"][0]
     except (KeyError, IndexError, TypeError):
-        raise NotFound("UPS kent deze code (nog) niet")
+        raise NotFound(tr("UPS doesn't know this code (yet)", "UPS kent deze code (nog) niet"))
 
     activity = [a for a in package.get("activity") or [] if isinstance(a, dict)]  # newest first
     events = []
@@ -846,7 +872,7 @@ def t17_key() -> str | None:
 def t17_call(endpoint: str, payload) -> dict:
     status, body = http_post_json(f"{T17_BASE}/{endpoint}", payload, {"17token": t17_key() or ""})
     if status == 401:
-        raise TrackingError("17TRACK weigert de sleutel (verkeerd, of IP-beperking aan)")
+        raise TrackingError(tr("17TRACK refuses the key (wrong, or an IP restriction is on)", "17TRACK weigert de sleutel (verkeerd, of IP-beperking aan)"))
     if status == 429:
         raise TrackingError("17TRACK: te veel verzoeken, later opnieuw")
     if status != 200:
@@ -871,21 +897,21 @@ def track_17track(code: str, postcode: str, country: str, carrier: str = "other"
     if not accepted:
         refusal = ((data.get("rejected") or [{}])[0].get("error") or {})
         if refusal.get("code") != -18019902:  # anything but "not registered yet"
-            raise TrackingError(f"17TRACK: {clean(refusal.get('message') or 'geen antwoord', 160)}")
+            raise TrackingError(f"17TRACK: {clean(refusal.get('message') or tr('no answer', 'geen antwoord'), 160)}")
         # Not registered yet: that costs one unit of quota, so only for a recent parcel.
         if (parse_time(added) or now()) < now() - T17_MAX_AGE:
-            raise TrackingError("Te oud om nog bij 17TRACK aan te melden")
-        reg = dict(entry, lang="nl", auto_detection=True)
+            raise TrackingError(tr("Too old to register with 17TRACK", "Te oud om nog bij 17TRACK aan te melden"))
+        reg = dict(entry, lang=tr("en", "nl"), auto_detection=True)
         if postcode:
             reg["destination_postal_code"] = postcode
         result = t17_call("register", [reg])
         for rejected in result.get("rejected") or []:
             error = rejected.get("error") or {}
             if error.get("code") == -18019903:
-                raise NotFound("17TRACK herkent de vervoerder van deze code niet")
+                raise NotFound(tr("17TRACK doesn't recognise the carrier of this code", "17TRACK herkent de vervoerder van deze code niet"))
             if error.get("code") != -18019901:  # -18019901: already registered, fine
                 raise TrackingError(f"17TRACK: {clean(error.get('message'), 160)}")
-        return {"state": "registered", "statusText": "Aangemeld bij 17TRACK, eerste update volgt",
+        return {"state": "registered", "statusText": tr("Registered with 17TRACK, first update to follow", "Aangemeld bij 17TRACK, eerste update volgt"),
                 "etaFrom": None, "etaTo": None, "deliveredAt": None, "events": [], "sender": ""}
 
     info = (accepted[0] or {}).get("track_info") or {}
@@ -948,10 +974,10 @@ def tracker_for(carrier: str, parcel: dict | None = None):
     return None
 
 NOTIFY_STATES = {
-    "out_for_delivery": "Onderweg naar je toe",
-    "ready_for_pickup": "Ligt klaar om op te halen",
-    "delivered": "Bezorgd",
-    "exception": "Er is iets mis",
+    "out_for_delivery": ("Out for delivery", "Onderweg naar je toe"),
+    "ready_for_pickup": ("Ready to pick up", "Ligt klaar om op te halen"),
+    "delivered": ("Delivered", "Bezorgd"),
+    "exception": ("Something is wrong", "Er is iets mis"),
 }
 
 
@@ -1048,7 +1074,7 @@ def refresh_all(status: dict, config: dict) -> None:
         # A parcel's first lookup only tells us where it already was: no news.
         if changed and seen_before and config.get("notify", True) and parcel["state"] in NOTIFY_STATES:
             title = f"{CARRIER_NAMES.get(parcel['carrier'], '')}: {parcel.get('label') or parcel['code']}"
-            notify(title, NOTIFY_STATES[parcel["state"]])
+            notify(title, pick(NOTIFY_STATES[parcel["state"]]))
     prune_history(status, config)
 
 
@@ -1552,7 +1578,7 @@ def apply_hint(parcel: dict, entry: dict, notify_change: bool) -> None:
     if state in DONE_STATES:
         parcel["deliveredAt"] = entry.get("sent") or iso(now())
     if notify_change and state in NOTIFY_STATES:
-        notify(f"{parcel['carrierName']}: {parcel.get('label') or parcel['code']}", NOTIFY_STATES[state])
+        notify(f"{parcel['carrierName']}: {parcel.get('label') or parcel['code']}", pick(NOTIFY_STATES[state]))
 
 
 def scan_mail(status: dict, config: dict, days: int | None = None, dry_run: bool = False) -> list[dict]:
@@ -1586,7 +1612,7 @@ def scan_mail(status: dict, config: dict, days: int | None = None, dry_run: bool
                     parcel["added"] = entry["sent"]  # when the shop mailed, not when we read it
                 added.append(parcel)
                 if config.get("notify", True) and recent and entry.get("hint") != "delivered":
-                    notify(f"Nieuw pakket: {parcel['carrierName']}", parcel["label"] or parcel["code"])
+                    notify(tr("New parcel: {}", "Nieuw pakket: {}").format(parcel['carrierName']), parcel["label"] or parcel["code"])
             else:
                 parcel = next(p for p in status["parcels"] if p["code"] == entry["code"])
             apply_hint(parcel, entry, notify_change=recent and config.get("notify", True))
@@ -1652,9 +1678,9 @@ def cmd_delivered(args):
         parcel["state"] = "delivered"
         parcel["deliveredAt"] = iso(now())
         parcel["etaFrom"] = parcel["etaTo"] = None
-        parcel["statusText"] = "Als bezorgd gemarkeerd"
+        parcel["statusText"] = tr("Marked as delivered", "Als bezorgd gemarkeerd")
         parcel["events"] = (parcel.get("events") or []) + [
-            {"time": parcel["deliveredAt"], "text": "Als bezorgd gemarkeerd", "location": ""}]
+            {"time": parcel["deliveredAt"], "text": tr("Marked as delivered", "Als bezorgd gemarkeerd"), "location": ""}]
         prune_history(status, config)
         save_status(status)
 
